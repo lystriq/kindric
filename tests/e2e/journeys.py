@@ -4381,6 +4381,69 @@ class TerminalOfASession(Journey):
         wait_until("its chip shows the session", lambda: chosen_line(driver) == "session")
 
 
+VIEW_KEYS = {"terminal": (CONTROL, "t"), "files": (CONTROL, ALT, "f"), "artifacts": (CONTROL, SHIFT, "a"), "pull request": (CONTROL, SHIFT, "r")}
+
+
+class EscapeBackToSession(Journey):
+    """Escape in the terminal, the files, the artifacts or the pull request of a session brings the
+    session back, with the keys, and does not reach Claude Code. A program full screen in the
+    terminal keeps it, and a search of the files is emptied first."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        fresh_repository()
+        super().setUpClass()
+
+    def keys_in(self, css: str) -> bool:
+        return bool(self.driver.script("return document.activeElement.closest(arguments[0]) !== null", css))
+
+    # By their shortcuts: a click on a line can be lost while the bar is drawn again (seen once).
+    def open_line(self, line: str) -> None:
+        self.driver.press(*VIEW_KEYS[line])
+        wait_until(f"the keys in the {line}", lambda: str(chosen_line(self.driver)).startswith(line) and self.keys_in(".pane > .view"))
+
+    def back(self, line: str) -> None:
+        self.driver.press(ESCAPE)
+        wait_until(f"the session back from the {line}", lambda: chosen_line(self.driver) == "session" and self.keys_in(".screen"))
+
+    def test_escape_in_each_view(self) -> None:
+        driver = self.driver
+        add_project(driver)
+        start_in_project(driver)
+        for line in ["terminal", "files", "artifacts", "pull request"]:
+            self.open_line(line)
+            self.back(line)
+
+        # A program full screen in the terminal keeps Escape; at the prompt again, it brings the session back.
+        self.open_line("terminal")
+        driver.type_into(wait_until("the shell", lambda: driver.find(SHELL)), "printf '\\033[?1049h'; read kept; printf '\\033[?1049l'; echo \"$kept\" | od -c > escape.txt" + ENTER)
+        time.sleep(1)
+        driver.press(ESCAPE)
+        time.sleep(0.5)
+        self.assertEqual(chosen_line(driver), "terminal", "the program lost Escape")
+        driver.type_into(driver.find(SHELL), ENTER)
+        made = os.path.join(PROJECT, "escape.txt")
+        wait_until("Escape typed in the program", lambda: "033" in (read_text(made) or ""))
+        self.back("terminal")
+
+        # A search of the files is emptied first.
+        self.open_line("files")
+        find = driver.find(".files-view .files-find-input")
+        driver.type_into(find, "cart")
+        driver.press(ESCAPE)
+        wait_until("the search emptied", lambda: driver.script("return document.querySelector('.files-view .files-find-input').value") == "")
+        self.assertTrue(str(chosen_line(driver)).startswith("files"), "the search left the files")
+        self.back("files")
+
+        # The first turn of the session is in its transcript already.
+        session_id = fake_sessions()[0]["sessionId"]
+        before = prompts_of(session_id)
+        typed = "hello work:1"
+        driver.type_into(driver.find("#panes .tab-page:not([hidden]) .pane.active .screen .xterm-helper-textarea"), typed + ENTER)
+        wait_until("the turn typed", lambda: len(prompts_of(session_id)) > len(before))
+        self.assertEqual(prompts_of(session_id), [*before, typed], "an Escape reached Claude Code")
+
+
 def lines_over(driver: Driver, box: str) -> float:
     """By how many pixels the lines of the terminal in `box` go over its bottom margin."""
     return driver.script("""const box = document.querySelector(arguments[0]);

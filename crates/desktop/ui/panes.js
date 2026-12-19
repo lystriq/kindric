@@ -10,7 +10,7 @@ import { FilesView } from "./files-view.js";
 import { ShellView } from "./shell-view.js";
 import { ArtifactsView } from "./artifacts-view.js";
 import { PullView } from "./pull-view.js";
-import { SessionViews, followScroll, moved } from "./session-views.js";
+import { SessionViews, backFromView, followScroll, moved } from "./session-views.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -106,8 +106,10 @@ const NO_VIEWS = new Map();
 // One pane: a terminal kept across renders, and the session attached in it. `current.output`
 // tells its bytes apart from those of the session shown before, `current.generation` its end.
 class PaneView {
-  constructor(id, keyFilter, { makeView, viewsOf }) {
+  constructor(id, keyFilter, { makeView, viewsOf, back }) {
     this.id = id;
+    // `back(session)`: Escape in a view of the session brings the session back.
+    this.back = back;
     // `makeView(name, session)`: the terminal, the files, the artifacts or the pull request of
     // a session, shown in place of it. `viewsOf(session)`: those it has, and which is open (session-views.js).
     this.makeView = makeView;
@@ -149,6 +151,12 @@ class PaneView {
     this.imageUrls = [];
     this.placeholder = element("p", "placeholder", "select a session");
     this.element.append(head, this.screen, this.placeholder);
+    // After the view's own keys: those it used are prevented.
+    this.element.addEventListener("keydown", (event) => {
+      if (this.held === null || !backFromView(event, this.viewName, this.views.get(this.viewName)?.keepsEscape?.())) return;
+      event.preventDefault();
+      this.back(this.held.session);
+    });
     this.terminal = new Terminal(terminalOptions());
     loadUnicode11(this.terminal);
     this.serializer = new SerializeAddon.SerializeAddon();
@@ -525,7 +533,7 @@ export class Panes {
 
   view(id) {
     if (!this.views.has(id)) {
-      const view = new PaneView(id, this.keyFilter, { makeView: (name, session) => this.makeView(name, session), viewsOf: (session) => this.sessionViews.of(session) });
+      const view = new PaneView(id, this.keyFilter, { makeView: (name, session) => this.makeView(name, session), viewsOf: (session) => this.sessionViews.of(session), back: (session) => this.showView(session, "session") });
       // "N files" in the head opens the list of those files.
       view.changed.onclick = (event) => {
         event.stopPropagation();

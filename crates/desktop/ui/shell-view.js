@@ -51,7 +51,9 @@ export class ShellView {
     loadUnicode11(this.terminal);
     this.fit = new FitAddon.FitAddon();
     this.terminal.loadAddon(this.fit);
-    this.terminal.attachCustomKeyEventHandler(keyFilter);
+    // Escape brings the session back (the pane does it): xterm leaves it alone, unless a program full
+    // screen (vim, less, htop) has it. Its keypress too, which xterm would type.
+    this.terminal.attachCustomKeyEventHandler((event) => (event.key === "Escape" && !this.keepsEscape() ? false : keyFilter(event)));
     this.terminal.onData((data) => this.typed(data));
     this.terminal.onResize(({ cols, rows }) => this.send("resize_terminal", { columns: cols, rows }));
     this.observer = new ResizeObserver(() => this.fit.fit());
@@ -74,6 +76,10 @@ export class ShellView {
 
   focus() {
     this.terminal.focus();
+  }
+
+  keepsEscape() {
+    return this.terminal.buffer.active.type === "alternate";
   }
 
   paint(colors) {

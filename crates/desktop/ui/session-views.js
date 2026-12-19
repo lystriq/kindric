@@ -48,6 +48,14 @@ export function viewToOpen({ fromOverview, asks, active }) {
   return fromOverview || asks || active ? "session" : null;
 }
 
+// Whether `event` brings the session back from its view `name`: Escape alone, that the view did not
+// use first (the search of the files, a step of the artifacts) and that it does not keep (`keeps`: a
+// program full screen in the terminal).
+export function backFromView(event, name, keeps) {
+  if (event.key !== "Escape" || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false;
+  return name !== "session" && !event.defaultPrevented && !keeps;
+}
+
 // A node taken out of the page loses its place: gives back a function that puts every part of
 // `element` where it was scrolled to.
 export function followScroll(element) {

@@ -246,7 +246,8 @@ export class FilesView {
       this.find.value = "";
       this.drawTree();
       this.reveal();
-    } else if (event.key === "Escape") this.list.focus();
+    }
+    // Empty, Escape goes on to the pane, which brings the session back.
     else if (event.key === "ArrowDown" || event.key === "Enter") {
       this.list.focus();
       this.moveTo(0);
