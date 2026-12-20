@@ -291,7 +291,7 @@ export function addable(server) {
 
 // What adding a package does, said before the button is pressed (decisions 652, 653, 661, 662).
 export const PACKAGE_NOTE =
-  "Before it goes into a project, kindric installs this version into its own folder without running any install script, only with packages published at least 14 days ago (90 when it names no repository or when kindric's own reading notes something), and refuses it if any package of it is known to be malicious or kindric's reading blocks it. Then a session of Claude with no tool reads the package and its packages by the same author, up to 1.5 MB; its other dependencies are only checked by kindric. Nothing of it runs before a « safe » verdict. Optional arguments without a value are left out.";
+  "Before it goes into a project, kindric installs this version into its own folder without running any install script, only with packages published at least 14 days ago (90 when it names no repository or when kindric's own reading notes something), and refuses it if any package of it is known to be malicious or kindric's reading blocks it. Then a session of Claude with no tool reads the package and its packages by the same author, in parts of 250 KB, whatever their size; its other dependencies are only checked by kindric. Nothing of it runs before a « safe » verdict. Optional arguments without a value are left out.";
 
 // The variables, headers or parts of the address a server asks for, one line each:
 // « NOTES_KEY · secret · required · what it is ».

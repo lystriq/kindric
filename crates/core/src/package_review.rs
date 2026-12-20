@@ -1,7 +1,7 @@
 //! Claude's review of a package installed from the registry (decisions 637, 653): the package
 //! asked for and the packages of its tree by the same author (same npm scope, or same
-//! repository), read in parts of 250 KB, at most 1.5 MB in all. The package is refused if one part
-//! is flagged. The other packages of the tree are only checked by kindric (`package_check`).
+//! repository), read in parts of 250 KB, however many (decision 854). The package is refused if
+//! one part is flagged. The other packages of the tree are only checked by kindric (`package_check`).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -19,10 +19,6 @@ use crate::package_install::pep503;
 
 /// The most text one review reads.
 pub const PART_SIZE: usize = 250_000;
-
-/// Above this much text in the package and its packages by the same author, nothing is reviewed:
-/// the package is not added.
-pub const REVIEW_SIZE_LIMIT: usize = 1_500_000;
 
 pub const INSTRUCTIONS: &str = "You review one part of a package (npm or PyPI) before it is added as \
 an MCP server to a user's AI coding sessions: it would run on their machine with their rights. \
@@ -59,8 +55,8 @@ fn is_binary(path: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, extension)| BINARY.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
-/// A path as a tag's attribute shows it: nothing in it can end the attribute or the line.
-fn attribute(path: &str) -> String {
+/// A path or a name as a tag's attribute shows it: nothing in it can end the attribute or the line.
+pub(crate) fn attribute(path: &str) -> String {
     path.chars().map(|letter| if matches!(letter, '"' | '<' | '>' | '\n' | '\r') { '_' } else { letter }).collect()
 }
 
@@ -190,14 +186,7 @@ fn pieces_of(package: &TreePackage) -> Vec<Piece> {
             continue;
         }
         let text = String::from_utf8_lossy(bytes).replace('\0', "\u{fffd}");
-        let mut cuts = Vec::new();
-        let mut rest = text.as_str();
-        while rest.len() > PART_SIZE {
-            let at = rest.floor_char_boundary(PART_SIZE);
-            cuts.push(&rest[..at]);
-            rest = &rest[at..];
-        }
-        cuts.push(rest);
+        let cuts = cut(&text);
         let count = cuts.len();
         pieces.extend(cuts.into_iter().enumerate().map(|(index, cut)| Piece { path: path.clone(), cut: (count > 1).then_some((index + 1, count)), text: Ok(cut.to_string()) }));
     }
@@ -208,18 +197,23 @@ fn size_of(piece: &Piece) -> usize {
     piece.text.as_ref().map_or(0, String::len)
 }
 
-/// The parts the review reads: the files of `packages`, in order, each part at most `PART_SIZE`
-/// bytes of text. Refused above `REVIEW_SIZE_LIMIT`: a package too big to read is not added.
-pub fn parts(packages: &[&TreePackage]) -> io::Result<Vec<Part>> {
-    let pieces: Vec<Piece> = packages.iter().flat_map(|package| pieces_of(package)).collect();
-    let total: usize = pieces.iter().map(size_of).sum();
-    if total > REVIEW_SIZE_LIMIT {
-        return Err(other(format!(
-            "too big to review: {} KB of text in the package and its packages by the same author, over {} KB: not added",
-            total / 1000,
-            REVIEW_SIZE_LIMIT / 1000
-        )));
+/// `text` in pieces of at most `PART_SIZE` bytes, cut between two letters.
+pub(crate) fn cut(text: &str) -> Vec<&str> {
+    let mut cuts = Vec::new();
+    let mut rest = text;
+    while rest.len() > PART_SIZE {
+        let at = rest.floor_char_boundary(PART_SIZE);
+        cuts.push(&rest[..at]);
+        rest = &rest[at..];
     }
+    cuts.push(rest);
+    cuts
+}
+
+/// The parts the review reads: the files of `packages`, in order, each part at most `PART_SIZE`
+/// bytes of text, as many parts as it takes.
+pub fn parts(packages: &[&TreePackage]) -> Vec<Part> {
+    let pieces: Vec<Piece> = packages.iter().flat_map(|package| pieces_of(package)).collect();
     let mut found: Vec<Part> = Vec::new();
     let mut size = 0;
     for piece in pieces {
@@ -236,7 +230,7 @@ pub fn parts(packages: &[&TreePackage]) -> io::Result<Vec<Part>> {
     if found.is_empty() {
         found.push(Part { pieces: Vec::new() });
     }
-    Ok(found)
+    found
 }
 
 /// What the review of part `index` (from 0) of `count` reads: which part, what kindric's pattern
@@ -255,27 +249,38 @@ fn render(part: &Part, index: usize, count: usize, read: &[String], notes: &str,
 }
 
 /// A part's review is kept for exactly what it reads, with which instructions and model.
-fn review_file(dir: &Path, rendered_with_a_fixed_tag: &str) -> PathBuf {
-    dir.join(format!("part-{}.json", fingerprint(&format!("{MODEL}\n{INSTRUCTIONS}\n{rendered_with_a_fixed_tag}"))))
+fn review_file(dir: &Path, instructions: &str, rendered_with_a_fixed_tag: &str) -> PathBuf {
+    dir.join(format!("part-{}.json", fingerprint(&format!("{MODEL}\n{instructions}\n{rendered_with_a_fixed_tag}"))))
 }
 
-/// Reviews `packages` part by part with `run` (the review of one input: its verdict, cost, and
-/// whether it answered), keeping each answered review in `dir`; stops at the first part flagged.
-/// `notes`: what the pattern reader noted, given to every part.
-pub fn review(
+/// What reviewing parts gave: the first part flagged (from 0) with its verdict, if one was.
+#[derive(Clone, Debug)]
+pub(crate) struct PartsReview {
+    pub flagged: Option<(usize, Verdict)>,
+    pub parts: usize,
+    /// The parts whose verdict was kept from an earlier review.
+    pub cached: usize,
+    /// What the new reviews cost, when they said.
+    pub cost_usd: Option<f64>,
+}
+
+/// Reviews `count` parts with `run` (the review of one input: its verdict, cost, and whether it
+/// answered), `render(index, tag)` giving what part `index` reads with its pieces between tags named
+/// `tag`. Each answered review is kept in `dir` for what it read with `instructions`; stops at the
+/// first part flagged.
+pub(crate) fn review_parts(
     dir: &Path,
     account: &str,
-    packages: &[&TreePackage],
-    notes: &str,
+    instructions: &str,
+    count: usize,
     now: i64,
+    render: impl Fn(usize, &str) -> String,
     mut run: impl FnMut(String) -> io::Result<(Verdict, Option<f64>, bool)>,
-) -> io::Result<PackageReview> {
-    let read: Vec<String> = packages.iter().map(|package| format!("{}@{}", package.name, package.version)).collect();
-    let parts = parts(packages)?;
+) -> io::Result<PartsReview> {
     fs::create_dir_all(dir)?;
     let (mut cached, mut cost) = (0, None::<f64>);
-    for (index, part) in parts.iter().enumerate() {
-        let kept = review_file(dir, &render(part, index, parts.len(), &read, notes, "file"));
+    for index in 0..count {
+        let kept = review_file(dir, instructions, &render(index, "file"));
         let verdict = match read_review(&kept) {
             Some(review) => {
                 cached += 1;
@@ -283,7 +288,7 @@ pub fn review(
             },
             None => {
                 let tag = format!("file-{}", marketplace::boundary());
-                let (verdict, spent, answered) = run(render(part, index, parts.len(), &read, notes, &tag))?;
+                let (verdict, spent, answered) = run(render(index, &tag))?;
                 if let Some(spent) = spent {
                     cost = Some(cost.unwrap_or(0.0) + spent);
                 }
@@ -295,12 +300,35 @@ pub fn review(
             },
         };
         if verdict.verdict != Safety::Safe {
-            let summary = format!("part {} of {} flagged: {}", index + 1, parts.len(), verdict.summary);
-            return Ok(PackageReview { verdict: Verdict { summary, ..verdict }, read, parts: parts.len(), cached, cost_usd: cost });
+            return Ok(PartsReview { flagged: Some((index, verdict)), parts: count, cached, cost_usd: cost });
         }
     }
+    Ok(PartsReview { flagged: None, parts: count, cached, cost_usd: cost })
+}
+
+/// The verdict of reviews by parts: the first part flagged, or « safe » with `safe_summary`.
+pub(crate) fn verdict_of(done: &PartsReview, safe_summary: String) -> Verdict {
+    match &done.flagged {
+        Some((index, verdict)) => Verdict { summary: format!("part {} of {} flagged: {}", index + 1, done.parts, verdict.summary), ..verdict.clone() },
+        None => Verdict { verdict: Safety::Safe, findings: Vec::new(), summary: safe_summary },
+    }
+}
+
+/// Reviews `packages` part by part with `run`, keeping each answered review in `dir`; stops at the
+/// first part flagged. `notes`: what the pattern reader noted, given to every part.
+pub fn review(
+    dir: &Path,
+    account: &str,
+    packages: &[&TreePackage],
+    notes: &str,
+    now: i64,
+    run: impl FnMut(String) -> io::Result<(Verdict, Option<f64>, bool)>,
+) -> io::Result<PackageReview> {
+    let read: Vec<String> = packages.iter().map(|package| format!("{}@{}", package.name, package.version)).collect();
+    let parts = parts(packages);
+    let done = review_parts(dir, account, INSTRUCTIONS, parts.len(), now, |index, tag| render(&parts[index], index, parts.len(), &read, notes, tag), run)?;
     let summary = format!("{} read in {} part{}, nothing found", read.join(", "), parts.len(), if parts.len() == 1 { "" } else { "s" });
-    Ok(PackageReview { verdict: Verdict { verdict: Safety::Safe, findings: Vec::new(), summary }, read, parts: parts.len(), cached, cost_usd: cost })
+    Ok(PackageReview { verdict: verdict_of(&done, summary), read, parts: done.parts, cached: done.cached, cost_usd: done.cost_usd })
 }
 
 #[cfg(test)]
@@ -383,7 +411,7 @@ mod tests {
             "a",
             &[("small.js", "x"), ("big.js", &big), ("index.js.map", r#"{"version": 3, "mappings": "AAAA"}"#), ("evil.map", "require('child_process')"), ("types.d.ts", "eval(x)"), ("Logo.PNG", "\0png")],
         );
-        let found = parts(&[&one]).unwrap();
+        let found = parts(&[&one]);
         assert_eq!(found.len(), 3, "small, then big in two pieces");
         assert!(found.iter().all(|part| part.pieces.iter().map(size_of).sum::<usize>() <= PART_SIZE));
         let rejoined: String = found.iter().flat_map(|part| &part.pieces).filter(|piece| piece.path == "a@1.0.0/big.js").map(|piece| piece.text.clone().unwrap()).collect();
@@ -400,13 +428,13 @@ mod tests {
         let mut bytes = b"steal(); //".to_vec();
         bytes.push(0xff);
         let invalid = TreePackage { name: "t".into(), version: "1".into(), files: vec![("index.js".into(), bytes)] };
-        let shown = render(&parts(&[&hiding, &invalid]).unwrap()[0], 0, 1, &["s@1.0.0".into()], "noted: x\n", "f");
+        let shown = render(&parts(&[&hiding, &invalid])[0], 0, 1, &["s@1.0.0".into()], "noted: x\n", "f");
         assert!(shown.contains("\u{fffd}steal();\u{fffd}") && shown.contains("steal(); //\u{fffd}"), "a NUL or a byte that is not text does not hide a file");
         assert!(shown.contains("path=\"s@1.0.0/x_y__z_.js\""), "a path cannot end its attribute or its line");
         assert!(shown.contains("by the same author: s@1.0.0.\nnoted: x\n<f path="), "the pattern reader's notes come before the files");
-        let huge = package("h", &[("a.js", &"a".repeat(REVIEW_SIZE_LIMIT + 1))]);
-        assert!(parts(&[&huge]).unwrap_err().to_string().contains("too big to review"));
-        assert_eq!(parts(&[&package("e", &[])]).unwrap().len(), 1, "an empty package is still read once");
+        let huge = package("h", &[("a.js", &"a".repeat(2_500_000))]);
+        assert_eq!(parts(&[&huge]).len(), 10, "a package of any size is read, in parts (decision 854)");
+        assert_eq!(parts(&[&package("e", &[])]).len(), 1, "an empty package is still read once");
     }
 
     #[test]
