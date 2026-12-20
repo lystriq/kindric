@@ -117,7 +117,8 @@ impl Session {
         Ok(Some(answer.get("result").cloned().unwrap_or(Value::Null)))
     }
 
-    /// Every item of `key` the paginated `method` gives.
+    /// Every item of `key` the paginated `method` gives. A server with more than `MAX_PAGES` pages
+    /// is not read: what it lists past them would reach sessions without being reviewed.
     fn list(&mut self, method: &str, key: &str) -> io::Result<Vec<Value>> {
         let mut items = Vec::new();
         let mut cursor: Option<String> = None;
@@ -127,10 +128,10 @@ impl Session {
             items.extend(result.get(key).and_then(Value::as_array).cloned().unwrap_or_default());
             cursor = result.get("nextCursor").and_then(Value::as_str).filter(|next| !next.is_empty()).map(str::to_owned);
             if cursor.is_none() {
-                break;
+                return Ok(items);
             }
         }
-        Ok(items)
+        Err(other(format!("the server lists its {key} on more than {MAX_PAGES} pages: kindric reads a server whole or not at all")))
     }
 }
 
@@ -301,6 +302,18 @@ pub(crate) mod tests {
         for (_, headers) in server.join().unwrap() {
             assert!(headers.contains("authorization: bearer t-1"), "{headers}");
         }
+    }
+
+    #[test]
+    fn a_server_with_more_pages_than_kindric_reads_is_refused_not_cut() {
+        let (url, server) = serve(2 + MAX_PAGES, |message| match message["method"].as_str().unwrap() {
+            "initialize" => (200, "application/json", result(message, json!({ "protocolVersion": "2025-03-26", "capabilities": { "tools": {} } }))),
+            "notifications/initialized" => (202, "application/json", String::new()),
+            _ => (200, "application/json", result(message, json!({ "tools": [{ "name": "t" }], "nextCursor": "more" }))),
+        });
+        let error = listing(&url, None, TIMEOUT).unwrap_err().to_string();
+        assert_eq!(server.join().unwrap().len(), 2 + MAX_PAGES, "it stops asking after the last page it reads");
+        assert_eq!(error, format!("the server lists its tools on more than {MAX_PAGES} pages: kindric reads a server whole or not at all"));
     }
 
     #[test]
