@@ -34,6 +34,15 @@
   --done: #c8c8c8;
   --error: #ff7a7a;
   --on-accent: #000000;
+  --context: #8a8a8a;
+  --add-text: #8be39a;
+  --add-back: #2ea04326;
+  --add-sign: #3fb950;
+  --add-strong: #2ea0436b;
+  --del-text: #ff9e97;
+  --del-back: #f8514924;
+  --del-sign: #f85149;
+  --del-strong: #f8514966;
   --radius: 0px;
   --radius-pane: 0px;
   --stroke: 1.5px;
@@ -1667,8 +1676,191 @@ button.pull-row:hover {
   color: var(--faint);
 }
 
-.files-lines.numbered > .changed {
-  border-left-color: var(--text-strong);
+/* A diff: two numbers and a sign before each line, colour by what happened to it (decision 857). */
+.files-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.files-body > .files-text {
+  position: relative;
+  min-width: 0;
+}
+
+.files-diff {
+  font-variant-ligatures: none;
+}
+
+.files-diff > .diff-row {
+  padding-left: 0;
+  color: var(--context);
+}
+
+.diff-row::before {
+  content: attr(data-gutter);
+  margin: 0 2ch 0 1ch;
+  color: var(--faint);
+}
+
+.diff-row.add {
+  color: var(--add-text);
+  background: var(--add-back);
+}
+
+.diff-row.del {
+  color: var(--del-text);
+  background: var(--del-back);
+}
+
+.diff-row.add::before {
+  color: var(--add-sign);
+}
+
+.diff-row.del::before {
+  color: var(--del-sign);
+}
+
+.diff-row > mark {
+  color: inherit;
+  border-radius: var(--radius);
+}
+
+.diff-row.add > mark {
+  background: var(--add-strong);
+}
+
+.diff-row.del > mark {
+  background: var(--del-strong);
+}
+
+.files-diff > .diff-fold {
+  margin: 2px 0;
+  color: var(--faint-text);
+  background: var(--surface);
+  border-block: var(--stroke) dashed var(--line);
+  cursor: pointer;
+}
+
+.diff-fold:hover {
+  color: var(--text-strong);
+}
+
+.files-strip {
+  position: relative;
+  flex: none;
+  width: 10px;
+  border-left: var(--stroke) solid var(--line);
+}
+
+.files-strip[hidden] {
+  display: none;
+}
+
+.files-mark {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  top: var(--top);
+  height: var(--height);
+  min-height: 3px;
+  cursor: pointer;
+}
+
+.files-mark.add {
+  background: var(--add-sign);
+}
+
+.files-mark.del {
+  background: var(--del-sign);
+}
+
+.files-main > .view-bar {
+  gap: 14px;
+}
+
+.files-main > .view-bar > .value {
+  flex: 0 1 auto;
+  min-width: 10ch;
+}
+
+.files-space {
+  flex: 1;
+}
+
+.files-counts, .files-steps, .files-choices {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.files-counts[hidden], .files-steps[hidden], .files-choices[hidden], .files-summary[hidden] {
+  display: none;
+}
+
+.files-place {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.files-summary {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  font-size: 12px;
+  color: var(--text);
+  border-bottom: var(--stroke) solid var(--line);
+}
+
+.files-squares {
+  display: flex;
+  gap: 2px;
+}
+
+.files-squares > i {
+  width: 8px;
+  height: 8px;
+}
+
+.files-squares > .add {
+  background: var(--add-sign);
+}
+
+.files-squares > .del {
+  background: var(--del-sign);
+}
+
+.files-figures {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+.files-group {
+  padding: 10px 16px 4px;
+  font-size: 11px;
+  color: var(--faint-text);
+}
+
+.files-letter.A {
+  color: var(--add-sign);
+}
+
+.files-letter.D {
+  color: var(--del-sign);
+}
+
+.files-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 16px;
+  font-size: 12px;
+  border-top: var(--stroke) solid var(--line);
 }
 
 .pane-images {
@@ -2566,11 +2758,11 @@ input:focus, select:focus {
 }
 
 .change-added, .kind-added {
-  color: var(--done);
+  color: var(--add-text);
 }
 
 .change-removed, .kind-deleted {
-  color: var(--error);
+  color: var(--del-text);
 }
 
 .change-added, .change-removed, .change-binary {
@@ -2598,11 +2790,11 @@ input:focus, select:focus {
 }
 
 .diff-add {
-  color: var(--done);
+  color: var(--add-text);
 }
 
 .diff-del {
-  color: var(--error);
+  color: var(--del-text);
 }
 
 .diff-hunk {

@@ -4534,9 +4534,9 @@ class CopyAndPasteInTheTerminal(Journey):
 
 
 class FilesOfASession(Journey):
-    """Ctrl+Alt+F: the files of the session's folder in its pane, the changed ones with their
-    letter; a file with its changed lines marked, its diff, the tree by the keys, a file found by
-    its name; a file the session writes next shows without asking."""
+    """Ctrl+Alt+F: the files the session changed, by folder, each as a diff of the whole file, or
+    its changes only; then the whole tree of its folder, the changed ones with their letter, a file
+    by the keys, a file found by its name; a file the session writes next shows without asking."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -4568,31 +4568,55 @@ class FilesOfASession(Journey):
         wait_until("the files written", lambda: os.path.exists(os.path.join(PROJECT, "src/app/new.py")) and fake_sessions()[0].get("detail") == "waiting for you", timeout=30)
         wait_until("how many it changed", lambda: ["files2 changed", False] in session_lines(driver), timeout=30)
 
+        # A line changed in the middle of a file: the rest of it stays, grey, around it.
+        with open(os.path.join(PROJECT, "src/util.py")) as source:
+            lines = source.readlines()
+        lines[29] = "line thirty, changed\n"
+        with open(os.path.join(PROJECT, "src/util.py"), "w") as out:
+            out.writelines(lines)
+
         driver.press(CONTROL, ALT, "f")
-        tree = wait_until("the tree", lambda: self.tree() or None)
-        self.assertEqual(tree, ["docs", "src", "app", "cart.py", "main.py", "new.pyA", "util.py", ".gitignore", "notes.txtM", "README"])
+        names = wait_until("the changed files", lambda: texts(driver, ".files-tree .files-name") if len(texts(driver, ".files-tree .files-name")) == 3 else None)
+        self.assertEqual(names, ["notes.txt", "util.py", "new.py"])
+        self.assertEqual(texts(driver, ".files-tree .files-group"), ["src/", "src/app/"])
         self.assertTrue(str(chosen_line(driver)).startswith("files"))
         driver.click(driver.find("#brand"))
-        wait_until("the keys back in the tree", lambda: driver.script("return document.activeElement.closest('.files-view') !== null"))
+        wait_until("the keys back in the list", lambda: driver.script("return document.activeElement.closest('.files-view') !== null"))
+        click_text(driver, ".files-tree .files-name", "util.py")
+        wait_until("its whole file as a diff", lambda: self.file_shown() == "src/util.py" and len(texts(driver, ".files-diff > .diff-row")) == 60 + 1)
+        self.assertEqual(texts(driver, ".diff-row.del"), ["line 30 of src/util.py"])
+        self.assertEqual(texts(driver, ".diff-row.add"), ["line thirty, changed"])
+        self.assertEqual(texts(driver, ".diff-row mark"), ["30 of src/util.py", "thirty, changed"])
+        self.assertEqual(texts(driver, ".files-place"), ["change 1 / 1"])
+        self.assertEqual(len(texts(driver, ".files-strip .files-mark")), 2)
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "FilesOfASession-diff.png"))
+
+        click_text(driver, ".files-main .files-choices .view-link", "changes only")
+        wait_until("the rest folded", lambda: texts(driver, ".diff-fold") == ["⋯ 26 unchanged lines", "⋯ 27 unchanged lines"] or None)
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "FilesOfASession-folded.png"))
+        driver.click(driver.find(".diff-fold"))
+        wait_until("a fold opened", lambda: len(texts(driver, ".diff-fold")) == 1)
+
+        click_text(driver, ".files-foot .view-link", "all files")
+        tree = wait_until("the tree", lambda: self.tree() if "README" in self.tree() else None)
+        self.assertEqual(tree, ["docs", "src", "app", "cart.py", "main.py", "new.pyA", "util.pyM", ".gitignore", "notes.txtM", "README"])
         click_text(driver, ".files-tree .files-row", "cart.py")
         wait_until("its text", lambda: len(texts(driver, ".files-lines > div")) == 60)
-        self.assertEqual(texts(driver, ".files-lines > .changed"), [])
         time.sleep(0.5)
         driver.screenshot(os.path.join(OUT, "FilesOfASession-file.png"))
 
         driver.press(ARROW_DOWN)
         driver.press(ARROW_DOWN)
         wait_until("the file the keys chose", lambda: self.file_shown() == "src/app/new.py")
-        wait_until("every line of a new file marked", lambda: len(texts(driver, ".files-lines > .changed")) > 0)
+        wait_until("every line of a new file added", lambda: len(texts(driver, ".diff-row.add")) == 1 and len(texts(driver, ".diff-row")) == 1)
         driver.press(ARROW_LEFT)
         driver.press(ARROW_LEFT)
         wait_until("its folder closed", lambda: "cart.py" not in self.tree())
         click_text(driver, ".files-tree .files-row", "notes.txtM")
         wait_until("the changed file", lambda: self.file_shown() == "notes.txt")
-        driver.click(wait_until("its counts", lambda: driver.find(".files-counts")))
-        wait_until("its diff", lambda: any(line.startswith("-line 1 of notes.txt") for line in texts(driver, ".files-lines > div")))
-        time.sleep(0.5)
-        driver.screenshot(os.path.join(OUT, "FilesOfASession-diff.png"))
+        wait_until("its diff", lambda: "line 1 of notes.txt" in texts(driver, ".diff-row.del"))
 
         driver.type_into(driver.find(".files-find-input"), "guide" + ENTER)
         wait_until("the file found", lambda: self.file_shown() == "docs/guide.md")

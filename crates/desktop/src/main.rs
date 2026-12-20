@@ -2475,11 +2475,13 @@ async fn session_changes(shared: State<'_, Shared>, account: String, short_id: S
         .map_err(|error| error.to_string())?
 }
 
-/// The diff of one file of a block of `session_changes`, against the block's `base`.
+/// The diff of one file of a block of `session_changes`, against the block's `base`; with `whole`,
+/// its unchanged lines too.
 #[tauri::command]
-async fn file_diff(shared: State<'_, Shared>, copy: PathBuf, base: String, path: String, from: Option<String>) -> Result<String, String> {
+async fn file_diff(shared: State<'_, Shared>, copy: PathBuf, base: String, path: String, from: Option<String>, whole: Option<bool>) -> Result<String, String> {
     let _span = shared.trace.span("file_diff");
-    tauri::async_runtime::spawn_blocking(move || changes::file_diff(&copy, &base, &path, from.as_deref()))
+    let whole = whole.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || changes::file_diff(&copy, &base, &path, from.as_deref(), whole))
         .await
         .map_err(|error| error.to_string())?
 }

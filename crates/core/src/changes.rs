@@ -19,6 +19,9 @@ const LARGEST_COUNTED: u64 = 1024 * 1024;
 const BINARY_PROBE: usize = 8000;
 /// A diff longer than this is cut at the end of a line: the window shows text, not a file.
 const LARGEST_SHOWN: usize = 1024 * 1024;
+/// Unchanged lines asked around each change when the whole file is shown: more than a file kindric
+/// shows has, so git gives one part from the first line to the last.
+const WHOLE_CONTEXT: &str = "--unified=100000000";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -568,8 +571,9 @@ fn count_lines(path: &Path) -> Option<u32> {
 }
 
 /// The diff of one file of a block: `copy`, `base` and the paths as the block gave them; `from`
-/// is the old path of a renamed file. An untracked file is shown whole, each line added.
-pub fn file_diff(copy: &Path, base: &str, path: &str, from: Option<&str>) -> Result<String, String> {
+/// is the old path of a renamed file. An untracked file is shown whole, each line added. With
+/// `whole`, every unchanged line of the file comes too, as one part, not only those near a change.
+pub fn file_diff(copy: &Path, base: &str, path: &str, from: Option<&str>, whole: bool) -> Result<String, String> {
     if !is_sha(base) {
         return Err(format!("not a commit: {base}"));
     }
@@ -583,15 +587,19 @@ pub fn file_diff(copy: &Path, base: &str, path: &str, from: Option<&str>) -> Res
         return Err(format!("not the top of a repository: {}", copy.display()));
     }
     let untracked = git(copy, &["--no-optional-locks", "ls-files", "-z", "--others", "--exclude-standard", "--", path])?;
-    let whole = if untracked.is_empty() {
-        let mut args = vec!["--no-optional-locks", "diff", "--no-color", "--no-ext-diff", "-M", base, "--"];
+    let shown = if untracked.is_empty() {
+        let mut args = vec!["--no-optional-locks", "diff", "--no-color", "--no-ext-diff", "-M", base];
+        if whole {
+            args.push(WHOLE_CONTEXT);
+        }
+        args.push("--");
         args.extend(from);
         args.push(path);
         text(&git(copy, &args)?).into_owned()
     } else {
         added_whole(&copy.join(path))?
     };
-    Ok(shortened(whole))
+    Ok(shortened(shown))
 }
 
 /// A relative path that stays inside the copy: no root, no `..`.
@@ -991,18 +999,41 @@ mod tests {
         fs::write(repo.join("scratch.txt"), "hi\n").unwrap();
         let top = top_of(&repo);
 
-        let modified = file_diff(&top, &base, "notes.txt", None).unwrap();
+        let modified = file_diff(&top, &base, "notes.txt", None, false).unwrap();
         assert!(modified.contains("\n-old\n") && modified.contains("\n+new\n"), "{modified}");
-        let renamed = file_diff(&top, &base, "b.txt", Some("a.txt")).unwrap();
+        let renamed = file_diff(&top, &base, "b.txt", Some("a.txt"), false).unwrap();
         assert!(renamed.contains("rename from a.txt") && renamed.contains("rename to b.txt"), "{renamed}");
-        assert_eq!(file_diff(&top, &base, "scratch.txt", None), Ok("new file\n+hi\n".to_string()));
+        assert_eq!(file_diff(&top, &base, "scratch.txt", None, false), Ok("new file\n+hi\n".to_string()));
 
-        assert!(file_diff(&top, "HEAD; rm", "notes.txt", None).is_err());
+        assert!(file_diff(&top, "HEAD; rm", "notes.txt", None, false).is_err());
         for outside in ["../x", "/etc/passwd", ""] {
-            assert!(file_diff(&top, &base, outside, None).is_err(), "{outside}");
+            assert!(file_diff(&top, &base, outside, None, false).is_err(), "{outside}");
         }
-        assert!(file_diff(&top, &base, "b.txt", Some("../a.txt")).is_err());
-        assert!(file_diff(&top.join(".git"), &base, "notes.txt", None).is_err());
+        assert!(file_diff(&top, &base, "b.txt", Some("../a.txt"), false).is_err());
+        assert!(file_diff(&top.join(".git"), &base, "notes.txt", None, false).is_err());
+        fs::remove_dir_all(&repo).unwrap();
+    }
+
+    /// Whole, a file far longer than git's three lines of context comes as one part, every line in it.
+    #[test]
+    fn a_whole_file_diff_has_every_line() {
+        let repo = std::env::temp_dir().join(format!("kindric-changes-whole-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        setup_git(&repo, &["init", "-q"]);
+        let lines = |changed: &str| (1..=40).map(|number| if number == 20 { format!("{changed}\n") } else { format!("{number}\n") }).collect::<String>();
+        fs::write(repo.join("long.txt"), lines("20")).unwrap();
+        setup_git(&repo, &["add", "-A"]);
+        setup_git(&repo, &["commit", "-q", "-m", "first"]);
+        let base = setup_git(&repo, &["rev-parse", "HEAD"]);
+        fs::write(repo.join("long.txt"), lines("twenty")).unwrap();
+        let top = top_of(&repo);
+
+        let near = file_diff(&top, &base, "long.txt", None, false).unwrap();
+        assert!(near.contains("@@ -17,7 +17,7 @@") && !near.contains("\n 1\n"), "{near}");
+        let whole = file_diff(&top, &base, "long.txt", None, true).unwrap();
+        assert!(whole.contains("@@ -1,40 +1,40 @@") && whole.contains("\n 1\n") && whole.contains("\n 40\n"), "{whole}");
+        assert!(whole.contains("\n-20\n+twenty\n"), "{whole}");
         fs::remove_dir_all(&repo).unwrap();
     }
 
