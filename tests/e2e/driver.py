@@ -105,6 +105,12 @@ class Driver:
         action = {"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}
         self._command("POST", "/actions", {"actions": [action]})
 
+    def wheel(self, element: str, x: int, y: int) -> None:
+        """Turns the wheel by (x, y) pixels, the pointer on the middle of `element`."""
+        turn = {"type": "scroll", "origin": {ELEMENT_KEY: element}, "x": 0, "y": 0, "deltaX": x, "deltaY": y, "duration": 0}
+        self._command("POST", "/actions", {"actions": [{"type": "wheel", "id": "wheel", "actions": [turn]}]})
+        self._command("DELETE", "/actions")
+
     def drag(self, source: str, target: str) -> None:
         """Presses the mouse on `source`, moves it to `target` in a few steps, and lets go there."""
         moves = [{"type": "pointerMove", "origin": {ELEMENT_KEY: source}, "x": 0, "y": 0}, {"type": "pointerDown", "button": 0}]

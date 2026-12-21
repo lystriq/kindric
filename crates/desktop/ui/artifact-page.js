@@ -1,11 +1,11 @@
 // An HTML page or a PDF in the viewer of the artifacts window (decision 837), each in a frame the
 // kdpage protocol fills (artifact_page.rs). A page is drawn at the width of a window, a desktop, a
-// tablet or a phone, and zooms as in a browser; a PDF has the reader of the web engine, with its
-// own zoom and search.
+// tablet or a phone, and zooms around the pointer as an image does, the stage scrolling over it; a
+// PDF has the reader of the web engine, with its own zoom and search.
 
 import { button, element, unread } from "./artifact-dom.js";
 import { STEP } from "./artifact-image.js";
-import { pageBox, wheelFactor } from "./artifact-zoom.js";
+import { pageBox, pageScroll, wheelFactor } from "./artifact-zoom.js";
 
 // What the page may do in its frame: run its scripts and its forms, nothing outside the frame.
 const PAGE_SANDBOX = "allow-scripts allow-forms";
@@ -80,9 +80,21 @@ export class PageView extends FrameView {
     this.zooms = true;
     this.scale = 1;
     this.width = WIDTHS[0];
+    this.drawn = null;
     this.controls = WIDTHS.map((width) => button("viewer-button viewer-width", width.label, width.title, () => this.setWidth(width)));
     this.markWidth();
     new ResizeObserver(() => this.place()).observe(this.root);
+    // Beside a page narrower than the window; over the page, its own script tells it.
+    this.root.addEventListener(
+      "wheel",
+      (event) => {
+        if (!event.ctrlKey || !this.box) return;
+        event.preventDefault();
+        const page = this.box.getBoundingClientRect();
+        this.zoom(wheelFactor(event), { x: (event.clientX - page.left) / this.drawn.scale, y: (event.clientY - page.top) / this.drawn.scale });
+      },
+      { passive: false },
+    );
     window.addEventListener("message", (event) => {
       if (this.frame && event.source === this.frame.contentWindow) this.told(event.data);
     });
@@ -103,7 +115,11 @@ export class PageView extends FrameView {
     else if (message === "kindric:zoom-in") this.zoomIn();
     else if (message === "kindric:zoom-out") this.zoomOut();
     else if (message === "kindric:zoom-none") this.whole();
-    else if (message?.kindric === "wheel" && Number.isFinite(message.deltaY)) this.zoom(wheelFactor({ deltaY: message.deltaY, deltaMode: message.deltaMode, ctrlKey: true }));
+    else if (message?.kindric === "wheel" && [message.deltaY, message.x, message.y].every(Number.isFinite)) this.zoom(wheelFactor({ deltaY: message.deltaY, deltaMode: message.deltaMode, ctrlKey: true }), { x: message.x, y: message.y });
+    else if (message?.kindric === "scroll" && [message.deltaX, message.deltaY].every(Number.isFinite)) {
+      const line = message.deltaMode === 1 ? 16 : 1;
+      this.root.scrollBy({ left: message.deltaX * line, top: message.deltaY * line, behavior: "instant" });
+    }
   }
 
   // The width and the zoom stay from one page to the next.
@@ -118,17 +134,31 @@ export class PageView extends FrameView {
   }
 
   place() {
-    const stage = { width: this.root.clientWidth, height: this.root.clientHeight };
+    // With the scrollbars: the page does not change size when they come.
+    const stage = { width: this.root.offsetWidth, height: this.root.offsetHeight };
     if (!this.frame || stage.width === 0 || stage.height === 0) return;
     const box = pageBox(stage, this.width.width, this.scale);
-    Object.assign(this.box.style, { width: `${box.width * box.scale}px`, marginLeft: `${box.x}px` });
+    this.drawn = box;
+    this.root.classList.toggle("zoomed", this.scale > 1);
+    Object.assign(this.box.style, { width: `${box.width * box.scale}px`, height: `${box.height * box.scale}px`, marginLeft: `${box.x}px` });
     Object.assign(this.frame.style, { width: `${box.width}px`, height: `${box.height}px`, transform: `scale(${box.scale})` });
     this.say(`${Math.round(box.scale * 100)}%`);
   }
 
-  zoom(factor) {
+  // `at` is the point of the page that stays in place, in its own pixels; the middle of what shows
+  // without one.
+  zoom(factor, at = this.middle()) {
+    const before = this.drawn;
+    const scroll = { left: this.root.scrollLeft, top: this.root.scrollTop };
     this.scale = Math.min(Math.max(this.scale * factor, LEAST_ZOOM), MOST_ZOOM);
     this.place();
+    if (before && at) this.root.scrollTo({ ...pageScroll(scroll, at, before, this.drawn), behavior: "instant" });
+  }
+
+  middle() {
+    if (!this.drawn) return null;
+    const { scrollLeft, scrollTop, clientWidth, clientHeight } = this.root;
+    return { x: (scrollLeft + clientWidth / 2 - this.drawn.x) / this.drawn.scale, y: (scrollTop + clientHeight / 2) / this.drawn.scale };
   }
 
   zoomIn() {

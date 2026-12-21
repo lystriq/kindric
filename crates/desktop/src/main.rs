@@ -13,6 +13,8 @@ mod page_skill;
 mod pane;
 #[cfg(test)]
 mod page;
+#[cfg(target_os = "linux")]
+mod pinch;
 mod prefs;
 mod projects;
 mod purge;
@@ -2810,7 +2812,11 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
         let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?.on_navigation(artifact_page::stays_in_kindric);
         #[cfg(windows)]
         let window = window.enable_clipboard_access();
-        window.build()?;
+        let window = window.build()?;
+        #[cfg(target_os = "linux")]
+        pinch::as_wheel(&window)?;
+        #[cfg(not(target_os = "linux"))]
+        drop(window);
     }
     Ok(())
 }

@@ -11,6 +11,7 @@ import { ShellView } from "./shell-view.js";
 import { ArtifactsView } from "./artifacts-view.js";
 import { PullView } from "./pull-view.js";
 import { SessionViews, backFromView, followScroll, moved } from "./session-views.js";
+import { watchWheel } from "./terminal-wheel.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -183,6 +184,7 @@ class PaneView {
     if (this.opened) return;
     this.opened = true;
     this.terminal.open(this.screen);
+    watchWheel(this.terminal);
     loadWebgl(this.terminal);
     this.observer.observe(this.screen);
     this.fit.fit();

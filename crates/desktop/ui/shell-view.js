@@ -6,6 +6,7 @@ import { homeShort } from "./addition-board.js";
 import { element } from "./artifact-dom.js";
 import { loadUnicode11, loadWebgl, terminalOptions, terminalTheme } from "./panes.js";
 import { workFolders } from "./session-files.js";
+import { watchWheel } from "./terminal-wheel.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -68,6 +69,7 @@ export class ShellView {
     }
     this.opened = true;
     this.terminal.open(this.screen);
+    watchWheel(this.terminal);
     loadWebgl(this.terminal);
     this.observer.observe(this.screen);
     this.fit.fit();

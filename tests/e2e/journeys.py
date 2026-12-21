@@ -6,6 +6,7 @@ screenshot goes to $E2E_OUT (default ~/e2e-out), taken at its end.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -1967,7 +1968,7 @@ class ArtifactPageInKindric(Journey):
         self.assertEqual(wait_until("the click", lambda: driver.script("return document.body.dataset.clipboard ?? null;")), "refused ")
         self.assertEqual(driver.script("return getComputedStyle(document.getElementById('hello')).color;"), "rgb(1, 2, 3)")
 
-        # The zoom and the width: the page is told another width, as in a browser.
+        # The zoom: the page keeps its width and is drawn larger, around the pointer.
         def width(of_page: bool = True) -> int:
             driver.parent_frame()
             page = driver.find("#artifacts iframe.artifact-page")
@@ -1978,7 +1979,33 @@ class ArtifactPageInKindric(Journey):
         stage = width(of_page=False)
         self.assertEqual(width(), stage, "the page is as wide as the window")
         driver.press(CONTROL, "+")
-        wait_until("the page zoomed", lambda: abs(width() - stage / 1.25) <= 1)
+
+        def drawn() -> dict:
+            driver.parent_frame()
+            found = driver.script("""
+              const stage = document.querySelector('#artifacts .viewer-frame');
+              const page = stage.querySelector('iframe').getBoundingClientRect();
+              const { left, top } = stage.getBoundingClientRect();
+              return { width: page.width, left: page.left - left, top: page.top - top, scrolls: getComputedStyle(stage).overflowX };""")
+            driver.frame(driver.find("#artifacts iframe.artifact-page"))
+            return found
+
+        larger = wait_until("the page zoomed", lambda: (now := drawn()) and abs(now["width"] - stage * 1.25) <= 1 and now)
+        self.assertEqual(width(), stage, "the page is not laid out again")
+        self.assertEqual(larger["scrolls"], "auto")
+        # WebKit's driver drops the held Ctrl from a wheel action: the event WebKit makes of a pinch is
+        # handed to the page itself, as for the atlas.
+        at = (200, 150)
+        driver.script("""document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: -86, ctrlKey: true, bubbles: true, cancelable: true,
+          clientX: arguments[0], clientY: arguments[1] }));""", *at)
+        pinched = wait_until("the page zoomed again", lambda: (now := drawn()) and now["width"] > larger["width"] + 10 and now)
+        self.assertAlmostEqual(pinched["width"] / larger["width"], 1.256, delta=0.01, msg="a notch zooms by a quarter")
+        for edge, place in (("left", at[0]), ("top", at[1])):
+            before, after = (seen[edge] + place * seen["width"] / stage for seen in (larger, pinched))
+            self.assertAlmostEqual(before, after, delta=2, msg=f"the point under the pointer stays, from the {edge}")
+        # The page fits its own frame: two fingers go over the page drawn larger.
+        driver.script("document.body.dispatchEvent(new WheelEvent('wheel', { deltaX: 40, deltaY: 5, bubbles: true, cancelable: true }));")
+        wait_until("the stage scrolled", lambda: abs(drawn()["left"] - (pinched["left"] - 40)) <= 1)
         driver.press(CONTROL, "0")
         wait_until("the page at its size", lambda: width() == stage)
         for label, expected in (("phone", 390), ("desktop", 1440)):
@@ -4363,6 +4390,19 @@ class TerminalOfASession(Journey):
         wait_until("the command run in the folder", lambda: read_text(made) == PROJECT)
         wait_until("the new branch", lambda: texts(driver, ".shell-view .view-branch") == ["other-branch"], timeout=15)
         driver.screenshot(os.path.join(OUT, "TerminalOfASession-shell.png"))
+
+        # A program that follows the mouse gets the wheel that goes sideways, and with Shift.
+        self.run_in_shell(r"stty raw -echo; printf '\033[?1003h\033[?1006h'; touch follows.txt; timeout 6 cat > wheel.txt; printf '\033[?1003l\033[?1006l'; stty sane; clear; touch followed.txt")
+        wait_until("a program that follows the mouse", lambda: os.path.exists(os.path.join(PROJECT, "follows.txt")))
+        time.sleep(0.5)
+        screen = driver.find("#panes .tab-page:not([hidden]) .pane.active .shell .xterm-screen")
+        driver.wheel(screen, 100, 0)
+        driver.wheel(screen, -100, 0)
+        driver.script("""const box = arguments[0].getBoundingClientRect();
+          arguments[0].dispatchEvent(new WheelEvent('wheel', { deltaY: 40, shiftKey: true, bubbles: true, cancelable: true, clientX: box.left + 20, clientY: box.top + 20 }));""", {ELEMENT_KEY: screen})
+        wait_until("the program's end", lambda: os.path.exists(os.path.join(PROJECT, "followed.txt")), timeout=15)
+        turns = re.findall(r"\x1b\[<(6\d);\d+;\d+M", read_text(os.path.join(PROJECT, "wheel.txt")))
+        self.assertEqual([code for code, _ in itertools.groupby(turns)], ["67", "66", "67"], turns)
 
         # The keys stay with what the pane shows (850), and its line brings it back from a page.
         driver.click(driver.find("#brand"))

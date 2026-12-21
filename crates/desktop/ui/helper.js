@@ -3,6 +3,7 @@
 // in. Claude Code keeps the answer; this window only shows it and passes the keys.
 
 import { loadUnicode11, loadWebgl, terminalOptions } from "./panes.js";
+import { watchWheel } from "./terminal-wheel.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -25,6 +26,7 @@ async function runHelper(outbox, { title, hint, subject }, open, onClosed) {
   terminal.loadAddon(fit);
   dialog.showModal();
   terminal.open(screen);
+  watchWheel(terminal);
   loadWebgl(terminal);
   fit.fit();
 
