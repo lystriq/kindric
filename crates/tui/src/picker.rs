@@ -71,6 +71,7 @@ mod tests {
 
     fn session(account: &str, name: &str, cwd: &str) -> SessionInfo {
         SessionInfo {
+            retired: false,
             account: account.into(),
             short_id: Some("abc".into()),
             session_id: format!("{account}-{name}"),

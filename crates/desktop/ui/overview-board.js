@@ -11,14 +11,15 @@ export const STANDINGS = [
 ];
 
 // A session the bar shows, and with it the control center (decision 497): not hidden, and with a
-// process. Stopped ones (dozens, from `agents --json --all`) are found with Ctrl+P only.
+// process, or paused only because Claude Code ended its idle process (`retired`, decision 859).
+// Stopped ones (dozens, from `agents --json --all`) are found with Ctrl+P only.
 export function inBar(session) {
-  return !session.hidden && session.state !== "paused";
+  return !session.hidden && (session.state !== "paused" || Boolean(session.retired));
 }
 
 // Where a session of the list stands for the user. It needs them while a question of Claude
 // Code is on its screen, or while it has requests in the overview (`requests` by session id,
-// from `requestsBySession`). "paused": stopped, no process. "elsewhere": shown in a terminal
+// from `requestsBySession`). "paused": no process, stopped or retired. "elsewhere": shown in a terminal
 // outside kindric, whose activity kindric does not know; counted in no group.
 export function standing(row, requests = new Map()) {
   if (row.asks || row.waiting_for || requests.has(row.session_id)) return "need";
@@ -29,8 +30,8 @@ export function standing(row, requests = new Map()) {
   return "elsewhere";
 }
 
-// Need you, working, done, at rest; paused and elsewhere, which the control center does not show
-// (decision 497), last.
+// Need you, working, done, at rest; paused (only the retired ones are shown, decision 859) and
+// elsewhere, last.
 const ORDER = new Map([["need", 0], ["working", 1], ["done", 2], ["rest", 3], ["paused", 4], ["elsewhere", 5]]);
 
 // `rows` most urgent first, and within a group the last active first (decisions 349, 350, 354);

@@ -332,8 +332,8 @@ function overviewTabs() {
   }));
 }
 
-// The sessions of the bar, of every tab: a paused one leaves the control center at once, and is
-// found with Ctrl+P (decision 497).
+// The sessions of the bar, of every tab: a stopped one leaves the control center at once, and is
+// found with Ctrl+P (decision 497); one Claude Code retired stays (decision 859).
 function overviewRows() {
   return lastView.sessions.filter(inBar);
 }
@@ -546,8 +546,8 @@ async function restoreTab() {
   restoring.add(tab.id);
   try {
     const session = rowOf(tab.restore);
-    // A stopped one is not started again by a launch: only by choosing it in Ctrl+P.
-    if (session && session.short_id && inBar(session) && session.tab === tab.id) await openSession(session);
+    // A session without a process is not started again by a launch: only by choosing it.
+    if (session && session.short_id && inBar(session) && session.state !== "paused" && session.tab === tab.id) await openSession(session);
     else panes.render(await invoke("drop_restore"));
   } catch (error) {
     setStatus(`${error}`);

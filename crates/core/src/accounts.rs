@@ -67,6 +67,9 @@ pub struct SessionInfo {
     /// The program of its account: Claude Code, or Codex or OpenCode, whose sessions are attached
     /// and started otherwise.
     pub agent: Agent,
+    /// Paused because Claude Code's daemon ended its idle process, not stopped by anyone: it stays
+    /// in the bar until hidden (decision 859).
+    pub retired: bool,
 }
 
 impl SessionInfo {
@@ -95,6 +98,9 @@ struct RawSession {
     status: Option<String>,
     pid: Option<u32>,
     cwd: Option<String>,
+    /// `stopped` once stopped (`claude stop`); what it was doing (`done`, `blocked`…) once Claude
+    /// Code's daemon ended its process because it sat idle (2.1.353: after 1 to 4 hours).
+    state: Option<String>,
 }
 
 /// `file` is what Claude Code's file for the process says: `agents --json` reports `busy` both
@@ -110,6 +116,11 @@ fn state_of(raw: &RawSession, file: &SessionFile) -> SessionState {
         Some("busy") if file.status.as_deref() != Some("shell") => SessionState::Working,
         _ => SessionState::Waiting,
     }
+}
+
+/// Whether Claude Code's daemon ended the process of this background session, which nobody stopped.
+fn is_retired(raw: &RawSession) -> bool {
+    raw.kind.as_deref() == Some("background") && raw.pid.is_none() && raw.state.as_deref().is_some_and(|state| state != "stopped")
 }
 
 /// Parses the output of `claude agents --json` for one account.
@@ -142,6 +153,7 @@ fn parse_agents_with(account: &str, json: &str, session_file: impl Fn(u32) -> Se
         .into_iter()
         .map(|raw| {
             let file = raw.pid.map(&session_file).unwrap_or_default();
+            let retired = is_retired(&raw);
             SessionInfo {
                 account: account.to_string(),
                 state: state_of(&raw, &file),
@@ -155,6 +167,7 @@ fn parse_agents_with(account: &str, json: &str, session_file: impl Fn(u32) -> Se
                 doing: None,
                 waiting_for: file.waiting_for,
                 agent: Agent::ClaudeCode,
+                retired,
             }
         })
         .collect())
@@ -469,6 +482,7 @@ fn codex_session(account: &str, thread: codex::Thread) -> SessionInfo {
         codex::ThreadStatus::NotLoaded => (SessionState::Paused, None),
     };
     SessionInfo {
+        retired: false,
         account: account.to_string(),
         short_id: Some(thread.id.clone()),
         session_id: thread.id,
@@ -504,6 +518,7 @@ fn opencode_session(account: &str, session: opencode::Session) -> SessionInfo {
         opencode::Status::AtRest => (SessionState::Paused, None),
     };
     SessionInfo {
+        retired: false,
         account: account.to_string(),
         short_id: Some(session.id.clone()),
         session_id: session.id,
@@ -937,6 +952,7 @@ mod tests {
         let set_written = |at: SystemTime| std::fs::File::options().write(true).open(&task).expect("task").set_modified(at).expect("date");
         set_written(typed - Duration::from_secs(3_600));
         let mut session = SessionInfo {
+            retired: false,
             account: "louis".into(),
             short_id: None,
             session_id: "aaaa-1111".into(),
@@ -1147,6 +1163,33 @@ mod tests {
         let sessions = parse_agents("lystriq", stopped).unwrap();
         assert_eq!(sessions[0].state, SessionState::Paused);
         assert_eq!(sessions[0].short_id.as_deref(), Some("61f9b7da"));
+    }
+
+    /// What `claude agents --json --all` gave on 2026-12-21 (Claude Code 2.1.353) for sessions
+    /// whose idle process its daemon ended (`bg retire …: idle-prompt, idle 60m` in daemon.log):
+    /// no pid, the state they were in. Paused, but retired: they stay in the bar (decision 859).
+    #[test]
+    fn sessions_the_daemon_ended_are_retired_not_stopped() {
+        let json = r#"[
+            {"cwd":"/home/u/p","id":"fae09d62","kind":"background","name":"a","sessionId":"fae09d62-1","startedAt":1797800000000,"state":"done"},
+            {"cwd":"/home/u/p","id":"5ed0c98c","kind":"background","name":"b","sessionId":"5ed0c98c-1","startedAt":1797800000000,"state":"blocked"},
+            {"cwd":"/home/u/p","id":"61f9b7da","kind":"background","name":"c","sessionId":"61f9b7da-1","startedAt":1797800000000,"state":"stopped"},
+            {"cwd":"/home/u/p","id":"a40b6e33","kind":"background","name":"d","sessionId":"a40b6e33-1","pid":170869,"status":"idle","state":"working"},
+            {"cwd":"/home/u/p","id":"0c1d2e3f","kind":"background","name":"e","sessionId":"0c1d2e3f-1"}
+        ]"#;
+        let sessions = parse_agents("lystriq", json).unwrap();
+        let found: Vec<_> = sessions.iter().map(|s| (s.state, s.retired)).collect();
+        assert_eq!(
+            found,
+            [
+                (SessionState::Paused, true),
+                (SessionState::Paused, true),
+                (SessionState::Paused, false),
+                (SessionState::Waiting, false),
+                (SessionState::Paused, false),
+            ],
+            "stopped, or without a state, it is not retired"
+        );
     }
 
     /// A turn that ended with a server left running in the background: `busy` in `agents --json`.

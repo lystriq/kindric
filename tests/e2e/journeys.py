@@ -2505,6 +2505,17 @@ def pause(names: list[str]) -> None:
     wait_until("the sessions stopped", lambda: not any(fake_running(name) for name in names))
 
 
+def retire(names: list[str]) -> None:
+    """Lets the turns of these sessions end, then ends their processes as Claude Code's daemon does
+    for a session idle for an hour: listed "done" without a process, not "stopped"."""
+    wait_until("the turns over", lambda: all(fake_detail(name) not in (None, "") and not fake_detail(name).startswith("working")
+                                             for name in names))
+    for name in names:
+        session = next(session for session in fake_sessions() if session.get("name") == name)
+        accounts("run", ACCOUNT, "retire", session["id"])
+    wait_until("the sessions retired", lambda: not any(fake_running(name) for name in names))
+
+
 def open_picker(driver: Driver) -> None:
     driver.press(CONTROL, "p")
     wait_until("the session finder", lambda: dialog_open(driver, "picker"))
@@ -2539,24 +2550,31 @@ class QuietOldMessages(Journey):
 
 
 class PausedLeavesTheControlCenter(Journey):
-    """The control center shows the sessions of the bar (decision 497): a paused session is not on
-    it, however recent its pause, and Ctrl+P still finds it."""
+    """The control center shows the sessions of the bar (decision 497): a stopped session is not on
+    it, however recent its pause, and Ctrl+P still finds it. One whose idle process Claude Code's
+    daemon ended stays, paused, there and in the bar, and a click starts it again (decision 859)."""
 
-    started = [("napping", "nap work:0"), ("dormant", "old work:0"), ("awake", "awake work:0")]
+    started = [("napping", "nap work:0"), ("dormant", "old work:0"), ("awake", "awake work:0"), ("idle-one", "idle work:0")]
 
     @classmethod
     def before_app(cls) -> None:
         pause(["napping", "dormant"])
         age_transcript("dormant", 5)
+        retire(["idle-one"])
 
     def test_paused_not_shown(self) -> None:
         driver = self.driver
         carry_messages(driver)
         driver.press(CONTROL, SHIFT, "0")
         wait_until("the control center", lambda: not overview_hidden(driver))
-        wait_until("awake alone", lambda: texts(driver, "article.control-row .row-name") == ["awake"] or None)
+        wait_until("awake, then the retired one", lambda: texts(driver, "article.control-row .row-name") == ["awake", "idle-one"] or None)
+        self.assertEqual(texts(driver, "article.control-row.is-paused .row-name"), ["idle-one"], "shown paused")
         self.assertEqual(texts(driver, "h2.control-group.is-paused"), [], "no group of pauses")
-        driver.screenshot(os.path.join(OUT, "PausedLeavesTheControlCenter.png"))
+        self.assertEqual(chip_state(driver, "idle-one"), "paused", "the retired one stays in the bar")
+        self.assertIsNone(chip(driver, "napping"), "a stopped one leaves it")
+        driver.screenshot(os.path.join(OUT, "RetiredStaysInTheBar.png"))
+        open_from_bar(driver, "idle-one")
+        wait_until("idle-one started again", lambda: fake_running("idle-one"))
         driver.press(CONTROL, "p")
         wait_until("the session finder", lambda: dialog_open(driver, "picker"))
         wait_until("the paused ones in the finder", lambda: {"napping", "dormant"} <= {name for name, _ in picker_rows(driver)} or None)

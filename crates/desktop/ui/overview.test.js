@@ -67,12 +67,15 @@ test("the summary counts each group, and elsewhere in none", () => {
   assert.deepEqual(summaryOf(rows), { need: 1, working: 2, done: 1, rest: 1 });
 });
 
-// Decision 497: the control center shows the sessions of the bar; a paused one leaves it at once,
-// even with a question left, and a hidden one too.
+// Decision 497: the control center shows the sessions of the bar; a stopped one leaves it at once,
+// even with a question left, and a hidden one too. Decision 859: one whose idle process Claude
+// Code ended stays, until hidden.
 test("the control center keeps the sessions of the bar only", () => {
   const rows = [row("rest", 2), row("working", 2, working), row("asks", 2, asking), row("just paused", 2, paused),
-    row("paused asking", 2, { ...paused, asks: true }), row("hidden", 2, { ...working, hidden: true }), row("elsewhere", 2, { state: "elsewhere" })];
-  assert.deepEqual(labels(rows.filter(inBar)), ["rest", "working", "asks", "elsewhere"]);
+    row("paused asking", 2, { ...paused, asks: true }), row("hidden", 2, { ...working, hidden: true }), row("elsewhere", 2, { state: "elsewhere" }),
+    row("retired", 2, { ...paused, retired: true }), row("retired hidden", 2, { ...paused, retired: true, hidden: true })];
+  assert.deepEqual(labels(rows.filter(inBar)), ["rest", "working", "asks", "elsewhere", "retired"]);
+  assert.equal(standing(row("retired", 2, { ...paused, retired: true })), "paused", "shown as paused");
 });
 
 const tabs = [
