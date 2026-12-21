@@ -147,10 +147,16 @@ export class ArtifactsBoard {
     return this.current();
   }
 
+  // A step asked over the list or a file (move, name, confirm): what is read meanwhile waits for it.
+  covered() {
+    return this.mode !== "list" && this.mode !== "view";
+  }
+
   // Reads the files again; `keep` is the file to select afterwards, if it is still there.
   async reload(keep) {
     const request = ++this.request;
     const fromList = this.mode === "list";
+    const fromView = this.mode === "view";
     let blocks;
     try {
       blocks = await invoke("artifacts_view", this.args({}));
@@ -162,7 +168,7 @@ export class ArtifactsBoard {
     }
     if (request !== this.request) return;
     // The user opened a file or a step meanwhile: not taken away from them.
-    if (fromList && this.mode !== "list") {
+    if ((fromList && this.mode !== "list") || (fromView && this.covered())) {
       this.late = true;
       return;
     }

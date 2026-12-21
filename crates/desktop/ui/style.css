@@ -2536,6 +2536,20 @@ input:focus, select:focus {
   position: relative;
 }
 
+/* Kept while this one was open: it came in on the left (decision 858). */
+.viewer-thumb.fresh::after {
+  content: "new";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  padding: 0 4px;
+  border-radius: 9px;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--on-active);
+  background: var(--active);
+}
+
 .viewer-thumb iframe.artifact-preview {
   transform: scale(0.05625);
 }

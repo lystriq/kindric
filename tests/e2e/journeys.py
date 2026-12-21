@@ -4742,7 +4742,8 @@ class PullRequestOfASession(Journey):
 class ArtifactsOfASession(Journey):
     """Ctrl+Shift+A over a session: what it kept, in its pane, and nothing of the other session.
     Each keeps its own page: the image open in one is not in the other, and is still open on the
-    way back. A file kept meanwhile shows by itself; "whole project" shows those of both."""
+    way back. A file kept meanwhile shows by itself, in the strip of the file open too, on the left;
+    "whole project" shows those of both."""
 
     started = [("painter", "make touch:logo.png touch:banner.png work:0"), ("writer", "make touch:report.md touch:later.md work:0")]
     VIEW = "#panes .tab-page:not([hidden]) .pane.active .artifacts-view:not([hidden])"
@@ -4786,6 +4787,20 @@ class ArtifactsOfASession(Journey):
         driver.press(ARROW_DOWN)
         driver.press(ENTER)
         wait_until("the image over the pane", lambda: self.image_shown() == "logo.png")
+        thumbs = f"{self.VIEW} .viewer-thumb"
+        titles = lambda: driver.script("return [...document.querySelectorAll(arguments[0])].map((node) => node.title);", thumbs)
+        self.assertEqual(titles(), ["banner.png", "logo.png"])
+
+        # Kept while a file is open: it comes in on the left of the strip, marked, the image stays.
+        with open(os.path.join(PROJECT, "sketch.png"), "wb") as out:
+            out.write(png(800, 500, (60, 160, 90)))
+        time.sleep(1.1)
+        self.keep("painter", "sketch.png")
+        wait_until("the file kept meanwhile in the strip", lambda: len(driver.find_all(thumbs)) == 3)
+        self.assertEqual(titles(), ["sketch.png", "banner.png", "logo.png"])
+        self.assertEqual(driver.script("return [...document.querySelectorAll(arguments[0])].map((node) => node.classList.contains('fresh'));", thumbs), [True, False, False])
+        self.assertEqual(self.image_shown(), "logo.png")
+        self.assertEqual(texts(driver, f"{self.VIEW} .viewer-position"), ["3 / 3"])
         time.sleep(0.5)
         driver.screenshot(os.path.join(OUT, "ArtifactsOfASession-image.png"))
 
@@ -4812,13 +4827,13 @@ class ArtifactsOfASession(Journey):
         field = wait_until("the name of the new group", lambda: driver.find(f"{self.VIEW} form.artifact-naming input"))
         driver.type_into(field, "logos" + ENTER)
         chips = f"{self.VIEW} .artifacts-chip"
-        wait_until("the new group", lambda: texts(driver, chips) == ["all 2", "unsorted 2", "logos 0"])
+        wait_until("the new group", lambda: texts(driver, chips) == ["all 3", "unsorted 3", "logos 0"])
         driver.press("m")
         driver.press(ENTER)
-        wait_until("the file moved", lambda: texts(driver, chips) == ["all 2", "unsorted 1", "logos 1"])
+        wait_until("the file moved", lambda: texts(driver, chips) == ["all 3", "unsorted 2", "logos 1"])
 
         driver.click(driver.find(f"{self.VIEW} .artifacts-whole"))
-        wait_until("those of the project", lambda: dialog_open(driver, "artifacts") and artifact_heads(driver) == ["unsorted · 3", "logos · 1"])
+        wait_until("those of the project", lambda: dialog_open(driver, "artifacts") and artifact_heads(driver) == ["unsorted · 4", "logos · 1"])
         driver.press(ESCAPE)
         wait_until("the window closed", lambda: not dialog_open(driver, "artifacts"))
 
