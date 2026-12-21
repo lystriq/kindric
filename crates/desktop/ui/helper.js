@@ -2,7 +2,8 @@
 // folder is trusted (`claude --bg` refuses one the account has not trusted), or sign an account
 // in. Claude Code keeps the answer; this window only shows it and passes the keys.
 
-import { ignorePinch, loadUnicode11, loadWebgl, terminalOptions } from "./panes.js";
+import { loadUnicode11, loadWebgl, terminalOptions } from "./panes.js";
+import { watchWheel } from "./terminal-wheel.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -25,7 +26,7 @@ async function runHelper(outbox, { title, hint, subject }, open, onClosed) {
   terminal.loadAddon(fit);
   dialog.showModal();
   terminal.open(screen);
-  ignorePinch(terminal);
+  watchWheel(terminal);
   loadWebgl(terminal);
   fit.fit();
 

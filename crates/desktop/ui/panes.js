@@ -11,6 +11,7 @@ import { ShellView } from "./shell-view.js";
 import { ArtifactsView } from "./artifacts-view.js";
 import { PullView } from "./pull-view.js";
 import { SessionViews, backFromView, followScroll, moved } from "./session-views.js";
+import { watchWheel } from "./terminal-wheel.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -85,16 +86,6 @@ function fileName(path) {
 export function loadUnicode11(terminal) {
   terminal.loadAddon(new Unicode11Addon.Unicode11Addon());
   terminal.unicode.activeVersion = "11";
-}
-
-// A pinch comes as a wheel with ctrl: a terminal has nothing to zoom, and would scroll. Once open.
-export function ignorePinch(terminal) {
-  const ignore = (event) => {
-    if (!event.ctrlKey) return;
-    event.preventDefault();
-    event.stopPropagation();
-  };
-  terminal.element.addEventListener("wheel", ignore, { capture: true, passive: false });
 }
 
 export function loadWebgl(terminal) {
@@ -193,7 +184,7 @@ class PaneView {
     if (this.opened) return;
     this.opened = true;
     this.terminal.open(this.screen);
-    ignorePinch(this.terminal);
+    watchWheel(this.terminal);
     loadWebgl(this.terminal);
     this.observer.observe(this.screen);
     this.fit.fit();

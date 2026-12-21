@@ -123,6 +123,7 @@ In the list, `↑` `↓` choose a file, `→` `←` open and close a folder of t
 - The head of a pane names its project, its session and its account, then its progress line, the number of files it changed (a click opens [Changed files](#changed-files)) and, while you are [away](#away), until when.
 - When the last turn of a session cites image files (`.png`, `.jpg`, `.gif`, `.webp`), its pane shows them in a band, up to 6. kindric reads them in the session's transcript, a file Claude Code does not document: if its layout changes, the band stays empty.
 - When Claude Code finishes a turn in a session you are not looking at, its chip gets a ✓ and its pane a green border and a **done** mark, until you look at it.
+- Two fingers sideways on a touchpad, or the wheel with `Shift`, scroll sideways what is under the pointer in a program that follows the mouse: in Claude Code, a code block with a line too long for the pane.
 - `Ctrl+Shift+C` copies the selection, `Ctrl+Shift+V` pastes text. `Ctrl+C` and `Ctrl+V` still go to Claude Code, which interrupts with the first and pastes an image with the second. On Windows they work as in Windows Terminal: `Ctrl+C` copies when text is selected, else interrupts; `Ctrl+V` pastes text, else the image. In the [terminal of a session](#the-terminal-the-files-and-the-artifacts-of-a-session), on Linux too, `Ctrl+C` copies when text is selected, else interrupts, and `Ctrl+V` pastes text.
 - `Ctrl+Shift+M` shows the messages of the active pane's session. See [Messages](messages.md#in-the-desktop-app).
 

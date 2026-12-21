@@ -6,6 +6,7 @@ screenshot goes to $E2E_OUT (default ~/e2e-out), taken at its end.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -4389,6 +4390,19 @@ class TerminalOfASession(Journey):
         wait_until("the command run in the folder", lambda: read_text(made) == PROJECT)
         wait_until("the new branch", lambda: texts(driver, ".shell-view .view-branch") == ["other-branch"], timeout=15)
         driver.screenshot(os.path.join(OUT, "TerminalOfASession-shell.png"))
+
+        # A program that follows the mouse gets the wheel that goes sideways, and with Shift.
+        self.run_in_shell(r"stty raw -echo; printf '\033[?1003h\033[?1006h'; touch follows.txt; timeout 6 cat > wheel.txt; printf '\033[?1003l\033[?1006l'; stty sane; clear; touch followed.txt")
+        wait_until("a program that follows the mouse", lambda: os.path.exists(os.path.join(PROJECT, "follows.txt")))
+        time.sleep(0.5)
+        screen = driver.find("#panes .tab-page:not([hidden]) .pane.active .shell .xterm-screen")
+        driver.wheel(screen, 100, 0)
+        driver.wheel(screen, -100, 0)
+        driver.script("""const box = arguments[0].getBoundingClientRect();
+          arguments[0].dispatchEvent(new WheelEvent('wheel', { deltaY: 40, shiftKey: true, bubbles: true, cancelable: true, clientX: box.left + 20, clientY: box.top + 20 }));""", {ELEMENT_KEY: screen})
+        wait_until("the program's end", lambda: os.path.exists(os.path.join(PROJECT, "followed.txt")), timeout=15)
+        turns = re.findall(r"\x1b\[<(6\d);\d+;\d+M", read_text(os.path.join(PROJECT, "wheel.txt")))
+        self.assertEqual([code for code, _ in itertools.groupby(turns)], ["67", "66", "67"], turns)
 
         # The keys stay with what the pane shows (850), and its line brings it back from a page.
         driver.click(driver.find("#brand"))
