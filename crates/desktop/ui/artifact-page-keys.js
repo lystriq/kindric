@@ -34,15 +34,26 @@
     });
   };
 
-  // With ctrl, the wheel (and a pinch, which comes as one) zooms the page around the pointer. Without
-  // it, what the page has no use for goes over a page drawn larger than the window: WebKitGTK does
-  // not hand it to the frame's parent.
+  // With ctrl, the wheel (and a pinch, which comes as one) zooms the page around the pointer, even a
+  // page with a zoom of its own, which never sees it: a pinch is dozens of small turns, and such a page
+  // takes each for a whole notch, or for almost nothing. It keeps the wheel without ctrl.
   addEventListener(
     "wheel",
     (event) => {
-      if (event.defaultPrevented) return;
-      if (event.ctrlKey) tell(event, { kindric: "wheel", deltaY: event.deltaY, deltaMode: event.deltaMode, x: event.clientX, y: event.clientY });
-      else if (!scrolls(event, Math.abs(event.deltaX) > Math.abs(event.deltaY))) tell(event, { kindric: "scroll", deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode });
+      if (!event.ctrlKey || event.defaultPrevented) return;
+      event.stopImmediatePropagation();
+      tell(event, { kindric: "wheel", deltaY: event.deltaY, deltaMode: event.deltaMode, x: event.clientX, y: event.clientY });
+    },
+    { capture: true, passive: false },
+  );
+
+  // Without ctrl, what the page has no use for goes over a page drawn larger than the window:
+  // WebKitGTK does not hand it to the frame's parent.
+  addEventListener(
+    "wheel",
+    (event) => {
+      if (event.defaultPrevented || event.ctrlKey) return;
+      if (!scrolls(event, Math.abs(event.deltaX) > Math.abs(event.deltaY))) tell(event, { kindric: "scroll", deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode });
     },
     { passive: false },
   );

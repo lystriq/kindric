@@ -13,6 +13,8 @@ const { invoke, convertFileSrc } = window.__TAURI__.core;
 const PAGE_SCHEME = "kdpage";
 // The preview in the list runs no script at all: a page that animates would run in every row.
 const PREVIEW_SANDBOX = "";
+// Asks Rust for the page without its blurs and animations, which cost too much in every row.
+const PREVIEW_QUERY = "?preview";
 
 const HINT = "a add · enter open · ← → group · m move · n new group · r rename · del delete · shift+del delete the group";
 // The keys of the viewer, by what it shows.
@@ -334,7 +336,7 @@ export class ArtifactsBoard {
     frame.tabIndex = -1;
     frame.inert = true;
     try {
-      frame.src = await this.pageUrl(file);
+      frame.src = `${await this.pageUrl(file)}${PREVIEW_QUERY}`;
     } catch {
       return null;
     }

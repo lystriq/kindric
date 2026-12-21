@@ -752,7 +752,10 @@ mod tests {
         rename_group(&store, Kind::User, "logos", "brand").unwrap();
         assert!(rename_group(&store, Kind::User, "logos", "other").is_err(), "gone");
         remove_group(&store, Kind::User, "brand").unwrap();
-        assert_eq!(names(&root), [(None, "a-2.png".to_string()), (None, "a.png".to_string()), (None, "l.svg".to_string())]);
+        // The files may have been written on either side of a second, which changes their order.
+        let mut kept = names(&root);
+        kept.sort();
+        assert_eq!(kept, [(None, "a-2.png".to_string()), (None, "a.png".to_string()), (None, "l.svg".to_string())]);
         assert_eq!(groups(&store, Kind::User).unwrap(), ["taken"]);
         delete(&store, Kind::User, None, "l.svg").unwrap();
         assert!(delete(&store, Kind::User, None, "l.svg").unwrap_err().contains("no longer there"));

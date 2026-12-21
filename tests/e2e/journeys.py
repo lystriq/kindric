@@ -1929,7 +1929,9 @@ PAGE_FILES = {
 <html><head><link rel="stylesheet" href="style.css"><script type="module" src="app.js"></script><script>const tell = "a name of the page";</script></head>
 <body><p id="hello">hello from the page</p><p id="reach"></p></body></html>
 """,
-    "style.css": "#hello { color: rgb(1, 2, 3); }\n",
+    "style.css": """#hello { color: rgb(1, 2, 3); filter: blur(0.1px) !important; animation: hello-in 60s infinite; }
+@keyframes hello-in { from { letter-spacing: 1px; } to { letter-spacing: 1px; } }
+""",
     "app.js": """const reach = {};
 try { reach.parent = typeof window.parent.__TAURI__; } catch { reach.parent = "refused"; }
 reach.own = typeof window.__TAURI__;
@@ -1950,6 +1952,12 @@ document.addEventListener("click", async () => {
   field.remove();
   document.body.dataset.clipboard = `${await read()} ${pasted}`;
 });
+// A page with a zoom of its own.
+document.addEventListener("wheel", (event) => {
+  if (!event.ctrlKey) return;
+  event.preventDefault();
+  document.body.dataset.zoomed = "by the page";
+}, { passive: false });
 document.getElementById("reach").textContent = JSON.stringify(reach);
 """,
 }
@@ -1995,6 +2003,8 @@ class ArtifactPageInKindric(Journey):
         driver.frame(preview)
         hello = wait_until("the preview's page", lambda: driver.find_all("#hello") or None)[0]
         self.assertEqual(driver.script("return getComputedStyle(arguments[0]).color;", {ELEMENT_KEY: hello}), "rgb(1, 2, 3)")
+        looks = "const style = getComputedStyle(arguments[0]); return [style.filter, style.animationDuration, style.animationIterationCount];"
+        self.assertEqual(driver.script(looks, {ELEMENT_KEY: hello}), ["none", "0s", "1"], "a preview has neither blur nor animation")
         time.sleep(1)
         self.assertEqual(driver.text(driver.find("#reach")), "", "no script runs in a preview")
         driver.parent_frame()
@@ -2013,6 +2023,7 @@ class ArtifactPageInKindric(Journey):
         driver.click(driver.find("#hello"))
         self.assertEqual(wait_until("the click", lambda: driver.script("return document.body.dataset.clipboard ?? null;")), "refused ")
         self.assertEqual(driver.script("return getComputedStyle(document.getElementById('hello')).color;"), "rgb(1, 2, 3)")
+        self.assertEqual(driver.script(looks, {ELEMENT_KEY: driver.find("#hello")}), ["blur(0.1px)", "60s", "infinite"], "the page opened keeps both")
 
         # The zoom: the page keeps its width and is drawn larger, around the pointer.
         def width(of_page: bool = True) -> int:
@@ -2046,6 +2057,7 @@ class ArtifactPageInKindric(Journey):
           clientX: arguments[0], clientY: arguments[1] }));""", *at)
         pinched = wait_until("the page zoomed again", lambda: (now := drawn()) and now["width"] > larger["width"] + 10 and now)
         self.assertAlmostEqual(pinched["width"] / larger["width"], 1.256, delta=0.01, msg="a notch zooms by a quarter")
+        self.assertIsNone(driver.script("return document.body.dataset.zoomed ?? null;"), "a pinch is not for the page's own zoom")
         for edge, place in (("left", at[0]), ("top", at[1])):
             before, after = (seen[edge] + place * seen["width"] / stage for seen in (larger, pinched))
             self.assertAlmostEqual(before, after, delta=2, msg=f"the point under the pointer stays, from the {edge}")

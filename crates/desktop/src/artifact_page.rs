@@ -47,6 +47,15 @@ const EDIT_PATH: &str = ".kindric/edit.js";
 const EDIT_SCRIPT: &str = include_str!("../ui/page-edit-frame.js");
 const EDIT_TAG: &[u8] = b"<script type=\"module\" src=\".kindric/edit.js\"></script>\n";
 
+/// What the address of a small preview asks for with `?preview`: the page without its blurs, and with
+/// its animations already at their end. A page drawn at the size of a stamp shows neither, and the
+/// web engine redraws every blur in view each time anything moves: eleven such previews under a page
+/// took all its frames. In a layer, so that it wins over what the page marks `!important`.
+const PREVIEW_QUERY: &str = "preview";
+const PREVIEW_STYLE: &[u8] = b"<style>@layer kindric-preview { *, *::before, *::after { filter: none !important; \
+    -webkit-backdrop-filter: none !important; backdrop-filter: none !important; transition: none !important; \
+    animation-duration: 0s !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; } }</style>\n";
+
 /// The folders of the pages shown so far, numbered in the order they came: the protocol reads
 /// only these. A folder keeps its number while kindric runs.
 #[derive(Default)]
@@ -93,8 +102,10 @@ impl Opened {
                 let kind = content_type(&path);
                 if kind.starts_with("text/html") {
                     bytes.extend_from_slice(KEYS_TAG);
-                    if query == EDIT_QUERY {
-                        bytes.extend_from_slice(EDIT_TAG);
+                    match query {
+                        EDIT_QUERY => bytes.extend_from_slice(EDIT_TAG),
+                        PREVIEW_QUERY => bytes.extend_from_slice(PREVIEW_STYLE),
+                        _ => {}
                     }
                 }
                 answer(StatusCode::OK, kind, bytes)
@@ -274,6 +285,22 @@ mod tests {
         assert!(!body("/0/page.html?other").contains("edit.js"));
         assert_eq!(body("/0/kit.css?edit"), "p {}");
         assert!(body("/0/.kindric/edit.js").contains("postMessage"));
+    }
+
+    #[test]
+    fn only_a_preview_loses_its_blurs_and_its_animations() {
+        let temporary = folder_with("preview", &[("page.html", "<p>hello</p>"), ("kit.css", "p {}")]);
+        let opened = Opened::default();
+        opened.folder_of(&temporary.join("page.html")).unwrap();
+        let body = |address: &str| String::from_utf8(opened.respond(address).body().clone()).unwrap();
+        let preview = body("/0/page.html?preview");
+        assert!(preview.starts_with("<p>hello</p>"), "{preview}");
+        for rule in ["filter: none !important", "backdrop-filter: none !important", "animation-iteration-count: 1 !important"] {
+            assert!(preview.contains(rule), "{rule}: {preview}");
+        }
+        assert!(!body("/0/page.html").contains("<style>"));
+        assert!(!body("/0/page.html?edit").contains("<style>"));
+        assert_eq!(body("/0/kit.css?preview"), "p {}");
     }
 
     #[test]

@@ -81,6 +81,8 @@ export class PageView extends FrameView {
     this.scale = 1;
     this.width = WIDTHS[0];
     this.drawn = null;
+    // The turns of the wheel waiting for the next frame: { factor, at }, or null.
+    this.turned = null;
     this.controls = WIDTHS.map((width) => button("viewer-button viewer-width", width.label, width.title, () => this.setWidth(width)));
     this.markWidth();
     new ResizeObserver(() => this.place()).observe(this.root);
@@ -91,7 +93,7 @@ export class PageView extends FrameView {
         if (!event.ctrlKey || !this.box) return;
         event.preventDefault();
         const page = this.box.getBoundingClientRect();
-        this.zoom(wheelFactor(event), { x: (event.clientX - page.left) / this.drawn.scale, y: (event.clientY - page.top) / this.drawn.scale });
+        this.turn(wheelFactor(event), { x: (event.clientX - page.left) / this.drawn.scale, y: (event.clientY - page.top) / this.drawn.scale });
       },
       { passive: false },
     );
@@ -115,7 +117,7 @@ export class PageView extends FrameView {
     else if (message === "kindric:zoom-in") this.zoomIn();
     else if (message === "kindric:zoom-out") this.zoomOut();
     else if (message === "kindric:zoom-none") this.whole();
-    else if (message?.kindric === "wheel" && [message.deltaY, message.x, message.y].every(Number.isFinite)) this.zoom(wheelFactor({ deltaY: message.deltaY, deltaMode: message.deltaMode, ctrlKey: true }), { x: message.x, y: message.y });
+    else if (message?.kindric === "wheel" && [message.deltaY, message.x, message.y].every(Number.isFinite)) this.turn(wheelFactor({ deltaY: message.deltaY, deltaMode: message.deltaMode, ctrlKey: true }), { x: message.x, y: message.y });
     else if (message?.kindric === "scroll" && [message.deltaX, message.deltaY].every(Number.isFinite)) {
       const line = message.deltaMode === 1 ? 16 : 1;
       this.root.scrollBy({ left: message.deltaX * line, top: message.deltaY * line, behavior: "instant" });
@@ -143,6 +145,21 @@ export class PageView extends FrameView {
     Object.assign(this.box.style, { width: `${box.width * box.scale}px`, height: `${box.height * box.scale}px`, marginLeft: `${box.x}px` });
     Object.assign(this.frame.style, { width: `${box.width}px`, height: `${box.height}px`, transform: `scale(${box.scale})` });
     this.say(`${Math.round(box.scale * 100)}%`);
+  }
+
+  // A pinch sends several turns between two frames: together they make one zoom, as each one lays
+  // the page out again.
+  turn(factor, at) {
+    if (this.turned) {
+      this.turned = { factor: this.turned.factor * factor, at };
+      return;
+    }
+    this.turned = { factor, at };
+    requestAnimationFrame(() => {
+      const turned = this.turned;
+      this.turned = null;
+      if (this.frame) this.zoom(turned.factor, turned.at);
+    });
   }
 
   // `at` is the point of the page that stays in place, in its own pixels; the middle of what shows
