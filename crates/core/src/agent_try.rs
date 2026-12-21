@@ -2,19 +2,26 @@
 //! hand each of a few typical requests to. kindric writes the list of agents itself, as the Agent
 //! tool of Claude Code shows them (`- name: description (Tools: …)`): Claude Code's own agents,
 //! those of all sessions and of the project, the agent being written in place of its saved
-//! version. haiku reads it with no tool at all, so nothing runs, and answers in a fixed form. It
+//! version. A session of Claude reads it with no tool at all, so nothing runs, and answers in a fixed form. It
 //! is a signal, not a proof: the model of the real sessions may choose otherwise.
 
 use std::fs;
-use std::io;
-use std::time::Duration;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::Stdio;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use kindric_accounts::Paths;
 use kindric_accounts::agents::{self, AgentInput, AgentView, Previous};
+use kindric_accounts::console::hide_console;
+use kindric_accounts::{Paths, launch};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::marketplace::claude_json;
+use crate::accounts::{claude_command, dir_of, is_implicit};
+
+/// The model that answers.
+const MODEL: &str = "sonnet";
 
 const TIMEOUT: Duration = Duration::from_secs(180);
 /// At most this many requests, and this many characters each.
@@ -137,7 +144,44 @@ pub fn choices_of(output: &str, requests: &[String]) -> io::Result<(Vec<Choice>,
     Ok((choices, cost))
 }
 
-/// Asks a session of haiku on `account` which agent it would hand each of `requests` to, the draft
+/// What `claude -p` on `account` writes, `--output-format json`, its answer held to `schema`:
+/// `MODEL` with `instructions` and no tool, MCP server, settings, hooks, plugins or commands, in
+/// `cwd`, reading `input` on its standard input. None when it runs longer than `timeout` (stopped).
+fn claude_json(paths: &Paths, account: &str, instructions: &str, schema: &str, input: String, cwd: &Path, timeout: Duration) -> io::Result<Option<String>> {
+    let claude = launch::require_claude().map_err(|error| io::Error::other(error.to_string()))?;
+    let mut command = claude_command(claude);
+    if is_implicit(paths, account)? {
+        command.env_remove("CLAUDE_CONFIG_DIR");
+    } else {
+        command.env("CLAUDE_CONFIG_DIR", dir_of(paths, account, false));
+    }
+    command
+        .current_dir(cwd)
+        .args(["-p", "--model", MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", ""])
+        .args(["--disable-slash-commands", "--no-session-persistence", "--output-format", "json"])
+        .args(["--json-schema", schema, "--system-prompt", instructions])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let mut child = command.spawn()?;
+    let mut stdin = child.stdin.take().ok_or_else(|| io::Error::other("no input for claude"))?;
+    let writer = thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let started = Instant::now();
+    while child.try_wait()?.is_none() {
+        if started.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    let _ = writer.join();
+    let output = child.wait_with_output()?;
+    Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+/// Asks a session of `MODEL` on `account` which agent it would hand each of `requests` to, the draft
 /// being an agent of the project `zone`, or of all sessions.
 pub fn try_agent(paths: &Paths, account: &str, zone: Option<&str>, previous: Option<&Previous>, draft: &AgentInput, requests: &[String]) -> io::Result<TryResult> {
     let requests = requests_of(requests);

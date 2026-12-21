@@ -1608,7 +1608,7 @@ const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), wo
   labels: accountLabels,
 }));
 workflowsPage.start();
-const additionWindow = new AdditionWindow(document.getElementById("addition"), { context: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
+const additionWindow = new AdditionWindow(document.getElementById("addition"), { context: () => ({ sessions: lastView.sessions }) });
 const pageEditWindow = new PageEditWindow(document.getElementById("page-edit"), {
   context: () => ({ sessions: lastView.sessions, covered: document.getElementById("addition").open }),
 });

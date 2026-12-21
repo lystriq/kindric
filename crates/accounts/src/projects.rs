@@ -662,7 +662,7 @@ mod tests {
     }
 
     fn registry_origin(registry: &str) -> added_servers::Origin {
-        added_servers::Origin { registry: registry.into(), version: "1.0.0".into(), account: "me".into(), reviewed_at: 1, answer: "f".into(), listed: String::new(), changed: None }
+        added_servers::Origin { registry: registry.into(), version: "1.0.0".into(), reviewed_at: 1, answer: "f".into(), listed: String::new(), changed: None }
     }
 
     fn server_names(file: &Path) -> Vec<String> {

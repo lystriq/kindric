@@ -256,12 +256,12 @@ fn global_servers(paths: &Paths, account: &str, agent: Agent, out: &mut Effectiv
 }
 
 /// The servers kindric added to all sessions found answering otherwise than when they were
-/// reviewed, but those in `given`, blocked until reviewed again; their names.
+/// added, but those in `given`, blocked until checked again; their names.
 fn held_global_servers(paths: &Paths, given: &Map<String, Value>, out: &mut Effective) -> Vec<String> {
     let added = added_servers::read(paths, None).unwrap_or_default();
     let held: Vec<String> = added.added.into_iter().filter(|(name, origin)| origin.changed.is_some() && !given.contains_key(name)).map(|(name, _)| name).collect();
     for name in &held {
-        out.push(Kind::Mcp, name.clone(), Origin::Global, State::Blocked("it answers otherwise than when it was reviewed: review it again in the marketplace".into()));
+        out.push(Kind::Mcp, name.clone(), Origin::Global, State::Blocked("it answers otherwise than when it was added: check it again in the marketplace".into()));
     }
     held
 }
@@ -725,7 +725,7 @@ mod tests {
         let program = root.join("bin").join("server");
         write(&program, "#!run");
         for name in ["weather", "maps"] {
-            let origin = added_servers::Origin { registry: format!("ai.example/{name}"), version: "1.0.0".into(), account: "me".into(), reviewed_at: 1, answer: "f".into(), listed: String::new(), changed: None };
+            let origin = added_servers::Origin { registry: format!("ai.example/{name}"), version: "1.0.0".into(), reviewed_at: 1, answer: "f".into(), listed: String::new(), changed: None };
             added_servers::add(&paths, None, name, json!({ "type": "stdio", "command": program.to_string_lossy() }), origin).unwrap();
         }
         let file = projects::global_dir(&paths).join(added_servers::FILE);

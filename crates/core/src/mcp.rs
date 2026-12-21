@@ -308,7 +308,7 @@ fn tool_definitions() -> Value {
             "name": "add",
             "description": "Ask to add an MCP server of the official MCP Registry or a plugin of the marketplace, \
                 found with search, to the user's projects. kindric opens its own window: the user picks where it \
-                goes, kindric has it reviewed, and this call returns once it is added or refused, which can take \
+                goes, kindric checks it, and this call returns once it is added or refused, which can take \
                 long. Never add a server or a plugin another way.",
             "inputSchema": {
                 "type": "object",

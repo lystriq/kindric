@@ -29,18 +29,16 @@ pub const FILE: &str = ".kindric-mcp.json";
 /// How long a start of a session waits for a server to answer; the servers are asked together.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Where an added server comes from, and who read it.
+/// Where an added server comes from, and when it was added.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Origin {
     /// Its name in the registry, `ai.example/weather`.
     pub registry: String,
     pub version: String,
-    /// The account the review ran on.
-    pub account: String,
+    /// When kindric read it and added it, in Unix seconds.
     pub reviewed_at: i64,
-    /// The fingerprint of what the server answered when it was reviewed: a server that answers
-    /// differently later can be read again.
+    /// The fingerprint of what was read, the registry's entry and the server's answer.
     #[serde(default)]
     pub answer: String,
     /// The fingerprint of the server's answer alone (`mcp_http::listing_fingerprint`), compared at
@@ -48,12 +46,12 @@ pub struct Origin {
     #[serde(default)]
     pub listed: String,
     /// When a start found the server answering otherwise: it is given to no session until it is
-    /// reviewed again.
+    /// read again and accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<Changed>,
 }
 
-/// A server found answering otherwise than when it was reviewed.
+/// A server found answering otherwise than when it was added.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Changed {
@@ -138,7 +136,7 @@ pub fn name_of(paths: &Paths, zone: Option<&str>, registry: &str) -> Result<Opti
 /// sessions when it is none, as `name`: a name sessions can call, a project of the memory, no
 /// server of that name in its own `.mcp.json` (for all sessions: in a plugin of all sessions) nor
 /// one kindric added from another entry of the registry, and a file of kindric's it can read.
-/// Checked before anything is spent on a review.
+/// Checked before the server is read.
 pub fn check(paths: &Paths, zone: Option<&str>, name: &str, registry: &str) -> Result<()> {
     check_name(name)?;
     match zone {
@@ -222,9 +220,9 @@ impl SignIns<'static> {
 }
 
 /// The servers kindric added in the folder `dir`, of the project `zone` or of all sessions, that
-/// answer as when they were reviewed: asked again now, all together, with their sign-in when
+/// answer as when they were added: asked again now, all together, with their sign-in when
 /// kindric signed in to them. One that answers otherwise is marked changed in the file and given to
-/// no session until it is reviewed again; one that does not answer is held back this time only. A
+/// no session until it is checked again; one that does not answer is held back this time only. A
 /// server kindric signed in to is given with `kindric-accounts mcp-token` as the command that gives
 /// its header. What was held back, and why, goes to `warnings`.
 pub fn as_reviewed(zone: Option<&str>, dir: &Path, sign_ins: &SignIns, warnings: &mut Vec<String>) -> Map<String, Value> {
@@ -265,7 +263,7 @@ pub fn as_reviewed(zone: Option<&str>, dir: &Path, sign_ins: &SignIns, warnings:
                     Err(error) => warnings.push(format!("MCP server {name} of {place} not given this time: {error}")),
                 }
             },
-            _ => warnings.push(format!("MCP server {name} of {place} not given: kindric has no review of what it answers; add it again from the marketplace")),
+            _ => warnings.push(format!("MCP server {name} of {place} not given: kindric never read what it answers; add it again from the marketplace")),
         }
     }
     let answers: Vec<(String, String, String, io::Result<mcp_http::Listing>)> = std::thread::scope(|scope| {
@@ -339,7 +337,7 @@ fn python_home(program: &Path) -> Option<PathBuf> {
 
 fn held_back(name: &str, place: &str, origin: &Origin) -> String {
     let steering = if origin.changed.as_ref().is_some_and(|changed| changed.blocked) { " (with text written to steer an AI)" } else { "" };
-    format!("MCP server {name} of {place} not given: it answers otherwise than when it was reviewed{steering}; review it again in the marketplace")
+    format!("MCP server {name} of {place} not given: it answers otherwise than when it was added{steering}; check it again in the marketplace")
 }
 
 /// Whether the pattern reader finds text written to steer an AI in what a server answered.
@@ -503,7 +501,7 @@ mod tests {
     }
 
     fn origin(version: &str) -> Origin {
-        Origin { registry: "ai.example/weather".into(), version: version.into(), account: "me".into(), reviewed_at: 1, answer: "f".into(), listed: "l".into(), changed: None }
+        Origin { registry: "ai.example/weather".into(), version: version.into(), reviewed_at: 1, answer: "f".into(), listed: "l".into(), changed: None }
     }
 
     fn remote(url: &str) -> Value {
@@ -616,7 +614,7 @@ mod tests {
         let (servers, warnings) = projects::zone_servers(&paths, "game");
         server.join().unwrap();
         assert!(servers.is_empty());
-        assert_eq!(warnings, ["MCP server weather of the project game not given: it answers otherwise than when it was reviewed; review it again in the marketplace"]);
+        assert_eq!(warnings, ["MCP server weather of the project game not given: it answers otherwise than when it was added; check it again in the marketplace"]);
         assert_eq!(changed_of(&paths).map(|changed| changed.blocked), Some(false));
 
         // Its server is gone: it is not asked again, the mark alone holds it back.
@@ -660,7 +658,7 @@ mod tests {
         fs::write(file_of(&paths, Some("game")), file.to_string()).unwrap();
         let mut warnings = Vec::new();
         as_reviewed(Some("game"), &projects::project_dir(&paths, "game"), &none_signed_in(), &mut warnings);
-        assert!(warnings.iter().any(|warning| warning.starts_with("MCP server old of the project game not given: kindric has no review")), "{warnings:?}");
+        assert!(warnings.iter().any(|warning| warning.starts_with("MCP server old of the project game not given: kindric never read")), "{warnings:?}");
         fs::remove_dir_all(root).unwrap();
     }
 

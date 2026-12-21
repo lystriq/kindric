@@ -17,9 +17,9 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Severity {
-    /// Shown, and passed on to the review.
+    /// Shown: the user decides.
     Medium,
-    /// Blocks the package before any review.
+    /// Refuses the package.
     High,
 }
 
@@ -246,7 +246,7 @@ impl Rules {
             return;
         }
         let text = String::from_utf8_lossy(raw);
-        // Text written for an AI that reads it, the review first: in comments, Markdown, strings.
+        // Text written for an AI that reads it: in comments, Markdown, strings.
         if let Some(at) = self.injection.find(&text) {
             found.push(near(name, "injection-text", Severity::High, &text, at.start(), at.end()));
         }

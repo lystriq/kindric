@@ -1,6 +1,6 @@
 //! Reading an MCP server that runs elsewhere over HTTP, as a client does before using it: its
 //! instructions, tools, prompts and resources, without calling any. kindric reads a server of the
-//! registry before its review (kindric-core's `registry_add`) and again at each start of a
+//! registry before it is added (kindric-core's `registry_add`) and again at each start of a
 //! session, to hold back one that changed since (`added_servers::as_reviewed`). A server that
 //! wants an account is read with the access token kindric got when signing in (`mcp_oauth`).
 
@@ -118,7 +118,7 @@ impl Session {
     }
 
     /// Every item of `key` the paginated `method` gives. A server with more than `MAX_PAGES` pages
-    /// is not read: what it lists past them would reach sessions without being reviewed.
+    /// is not read: what it lists past them would reach sessions unread.
     fn list(&mut self, method: &str, key: &str) -> io::Result<Vec<Value>> {
         let mut items = Vec::new();
         let mut cursor: Option<String> = None;

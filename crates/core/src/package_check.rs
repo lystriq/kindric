@@ -1,7 +1,9 @@
-//! What kindric checks in a package it installed (`package_install`), before any review: every
+//! What kindric checks in a package it installed (`package_install`): every
 //! package of the tree against the list of known malicious packages, and each one through the
-//! pattern reader, on its own files.
+//! pattern reader, on its own files. A doubtful finding counts only in the package asked for and in
+//! those by the same author (same npm scope, or same repository): `by_the_author`.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,9 +11,10 @@ use std::path::{Path, PathBuf};
 use kindric_accounts::files;
 use kindric_accounts::marketplace::{self, Safety, Verdict};
 use kindric_accounts::scan::{self, Finding, Rules};
+use serde_json::Value;
 
 use crate::known_malware::{Ecosystem, Index};
-use crate::package_install::Installed;
+use crate::package_install::{Installed, pep503};
 
 /// Larger files are left out of the pattern reader, as for a plugin.
 const PATTERN_FILE_LIMIT: u64 = 8_000_000;
@@ -52,15 +55,15 @@ pub fn patterns_of(tree: &[TreePackage]) -> io::Result<Vec<(String, Vec<Finding>
     Ok(tree.iter().map(|package| (format!("{}@{}", package.name, package.version), rules.scan(&package.files))).collect())
 }
 
-/// The verdict when kindric refuses the tree before any review: a package of it known to be
-/// malicious, or one the pattern reader blocks. `None` when the review can go on.
+/// The verdict when kindric refuses the tree: a package of it known to be
+/// malicious, or one the pattern reader blocks. `None` otherwise.
 pub fn refusal(known: &[(String, String, String)], patterns: &[(String, Vec<Finding>)]) -> Option<Verdict> {
     let mut findings: Vec<marketplace::Finding> = known
         .iter()
         .map(|(name, version, id)| marketplace::Finding { file: format!("{name}@{version}"), line: None, kind: "code".into(), why: format!("known to be malicious ({id})") })
         .collect();
     for (package, found) in patterns.iter().filter(|(_, found)| scan::blocks(found)) {
-        findings.extend(marketplace::blocked_verdict(found).findings.into_iter().map(|finding| marketplace::Finding { file: format!("{package}: {}", finding.file), ..finding }));
+        findings.extend(marketplace::verdict_on(found).findings.into_iter().map(|finding| marketplace::Finding { file: format!("{package}: {}", finding.file), ..finding }));
     }
     if findings.is_empty() {
         return None;
@@ -73,7 +76,87 @@ pub fn refusal(known: &[(String, String, String)], patterns: &[(String, Vec<Find
     if blocked > 0 {
         reasons.push(format!("kindric's own reading blocks {}", if blocked == 1 { "a package of it".to_string() } else { format!("{blocked} packages of it") }));
     }
-    Some(Verdict { verdict: Safety::Flagged, findings, summary: format!("{}: not reviewed, not added", reasons.join(", and ")) })
+    Some(Verdict { verdict: Safety::Flagged, findings, summary: format!("{}: not added", reasons.join(", and ")) })
+}
+
+fn same_name(ecosystem: Ecosystem, a: &str, b: &str) -> bool {
+    match ecosystem {
+        Ecosystem::Npm => a == b,
+        Ecosystem::Pypi => pep503(a) == pep503(b),
+    }
+}
+
+/// `host/owner/repository` of an address of a repository, in lower case, without scheme, `git+`,
+/// `.git` or anything after the repository; `None` for an address that names no repository.
+fn repository(url: &str) -> Option<String> {
+    let url = url.trim().to_lowercase();
+    let url = url.strip_prefix("git+").unwrap_or(&url);
+    let rest = match url.split_once("://") {
+        Some((_, rest)) => rest.rsplit_once('@').map_or(rest, |(_, after)| after).to_string(),
+        None => match url.split_once(':') {
+            Some(("github", path)) => format!("github.com/{path}"),
+            Some(("gitlab", path)) => format!("gitlab.com/{path}"),
+            Some(("bitbucket", path)) => format!("bitbucket.org/{path}"),
+            Some((host, path)) if host.contains('@') => format!("{}/{path}", host.rsplit_once('@').map_or(host, |(_, after)| after)),
+            Some(_) => return None,
+            None => format!("github.com/{url}"),
+        },
+    };
+    let mut parts = rest.split(['/', '#', '?']).filter(|part| !part.is_empty());
+    let host = parts.next()?.split(':').next()?.to_string();
+    let owner = parts.next()?;
+    let name = parts.next()?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    if !host.contains('.') || name.is_empty() {
+        return None;
+    }
+    Some(format!("{host}/{owner}/{name}"))
+}
+
+fn file_of(package: &TreePackage, wanted: impl Fn(&str) -> bool) -> Option<&[u8]> {
+    package.files.iter().find(|(path, _)| wanted(path)).map(|(_, bytes)| bytes.as_slice())
+}
+
+/// The repositories a package names: `repository` of its `package.json`, or the project addresses
+/// of its `METADATA`.
+fn repositories(ecosystem: Ecosystem, package: &TreePackage) -> BTreeSet<String> {
+    match ecosystem {
+        Ecosystem::Npm => {
+            let manifest: Value = file_of(package, |path| path == "package.json").and_then(|bytes| serde_json::from_slice(bytes).ok()).unwrap_or_default();
+            let field = manifest.get("repository");
+            let url = field.and_then(Value::as_str).or_else(|| field.and_then(|field| field.get("url")).and_then(Value::as_str));
+            url.and_then(repository).into_iter().collect()
+        },
+        Ecosystem::Pypi => {
+            let metadata = file_of(package, |path| path.ends_with(".dist-info/METADATA")).map(String::from_utf8_lossy).unwrap_or_default();
+            metadata
+                .lines()
+                .take_while(|line| !line.is_empty())
+                .filter_map(|line| line.strip_prefix("Project-URL:").map(|value| value.rsplit(',').next().unwrap_or(value)).or_else(|| line.strip_prefix("Home-page:")))
+                .filter_map(repository)
+                .collect()
+        },
+    }
+}
+
+fn scope(name: &str) -> Option<&str> {
+    name.strip_prefix('@').and_then(|rest| rest.split_once('/')).map(|(scope, _)| scope)
+}
+
+/// The packages whose doubtful findings count: `asked` first, then those of `tree` by the same author, in the
+/// same npm scope or naming one of its repositories. An error when `asked` is not in the tree.
+pub fn by_the_author<'a>(ecosystem: Ecosystem, asked: &str, tree: &'a [TreePackage]) -> io::Result<Vec<&'a TreePackage>> {
+    let first = tree.iter().find(|package| same_name(ecosystem, &package.name, asked)).ok_or_else(|| other(format!("{asked} is not in what was installed")))?;
+    let own = repositories(ecosystem, first);
+    let own_scope = scope(&first.name);
+    let mut read = vec![first];
+    for package in tree.iter().filter(|package| !std::ptr::eq(*package, first)) {
+        let scoped = own_scope.is_some() && scope(&package.name) == own_scope;
+        if scoped || !repositories(ecosystem, package).is_disjoint(&own) {
+            read.push(package);
+        }
+    }
+    Ok(read)
 }
 
 fn read_limited(file: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -242,7 +325,7 @@ mod tests {
         assert!(refusal(&[], &[("zod@3.25.0".into(), vec![low.clone()])]).is_none(), "a note alone does not refuse");
         let verdict = refusal(&[("evil".into(), "1.0.0".into(), "MAL-2025-1".into())], &[("lib@2.0.0".into(), vec![high("exec-decoded"), low])]).unwrap();
         assert_eq!(verdict.verdict, Safety::Flagged);
-        assert_eq!(verdict.summary, "a package of it is known to be malicious, and kindric's own reading blocks a package of it: not reviewed, not added");
+        assert_eq!(verdict.summary, "a package of it is known to be malicious, and kindric's own reading blocks a package of it: not added");
         let files: Vec<&str> = verdict.findings.iter().map(|finding| finding.file.as_str()).collect();
         assert_eq!(files, ["evil@1.0.0", "lib@2.0.0: index.js"]);
         assert_eq!(verdict.findings[0].why, "known to be malicious (MAL-2025-1)");
@@ -304,5 +387,60 @@ mod tests {
         }
         println!("{trees} trees, {packages} packages, {blocked_trees} trees blocked");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    fn package(name: &str, files: &[(&str, &str)]) -> TreePackage {
+        TreePackage { name: name.into(), version: "1.0.0".into(), files: files.iter().map(|(path, text)| (path.to_string(), text.as_bytes().to_vec())).collect() }
+    }
+
+    fn names(read: &[&TreePackage]) -> Vec<String> {
+        read.iter().map(|package| package.name.clone()).collect()
+    }
+
+    #[test]
+    fn a_repository_is_read_from_its_usual_spellings() {
+        for spelling in [
+            "git+https://github.com/Alice/Tools.git",
+            "https://github.com/alice/tools/tree/main/packages/server",
+            "git://github.com/alice/tools",
+            "git+ssh://git@github.com/alice/tools.git",
+            "git@github.com:alice/tools.git",
+            "github:alice/tools",
+            "alice/tools",
+        ] {
+            assert_eq!(repository(spelling).as_deref(), Some("github.com/alice/tools"), "{spelling}");
+        }
+        assert_eq!(repository("https://example.com"), None);
+        assert_eq!(repository("https://pypi.org/project"), None, "a host and one part name no repository");
+        assert_eq!(repository("npm:other"), None);
+    }
+
+    #[test]
+    fn npm_same_scope_or_same_repository_is_read_with_the_package() {
+        let tree = [
+            package("lodash", &[("package.json", r#"{"repository": "github:lodash/lodash"}"#)]),
+            package("@alice/server", &[("package.json", r#"{"repository": {"type": "git", "url": "git+https://github.com/alice/mcp.git"}}"#)]),
+            package("@alice/core", &[("package.json", "{}")]),
+            package("helper", &[("package.json", r#"{"repository": "https://github.com/Alice/MCP"}"#)]),
+            package("@bob/core", &[("package.json", r#"{"repository": "github:bob/core"}"#)]),
+            package("broken", &[("package.json", "not json")]),
+        ];
+        assert_eq!(names(&by_the_author(Ecosystem::Npm, "@alice/server", &tree).unwrap()), ["@alice/server", "@alice/core", "helper"]);
+        assert_eq!(names(&by_the_author(Ecosystem::Npm, "broken", &tree).unwrap()), ["broken"], "no repository: the package alone");
+        assert!(by_the_author(Ecosystem::Npm, "absent", &tree).is_err());
+    }
+
+    #[test]
+    fn pypi_same_project_address_is_read_with_the_package() {
+        let metadata = |urls: &str| format!("Metadata-Version: 2.1\nName: x\n{urls}\n\nDescription: Home-page: https://github.com/alice/mcp\n");
+        let server = metadata("Project-URL: Source, https://github.com/alice/mcp\nHome-page: https://alice.example");
+        let sibling = metadata("Home-page: https://github.com/alice/mcp/");
+        let stranger = metadata("Project-URL: Homepage, https://github.com/psf/requests");
+        let tree = [
+            package("requests", &[("requests-2.0.dist-info/METADATA", &stranger)]),
+            package("Alice_MCP", &[("alice_mcp-1.0.0.dist-info/METADATA", &server)]),
+            package("alice_shared", &[("alice_shared-1.0.0.dist-info/METADATA", &sibling)]),
+        ];
+        assert_eq!(names(&by_the_author(Ecosystem::Pypi, "alice-mcp", &tree).unwrap()), ["Alice_MCP", "alice_shared"]);
     }
 }

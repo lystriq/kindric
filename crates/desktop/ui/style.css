@@ -3593,6 +3593,10 @@ button.market-group:hover:not(:disabled) {
   margin-left: 6px;
 }
 
+.market-confirm .market-finding {
+  border-left-color: var(--waiting);
+}
+
 .market-confirm {
   display: flex;
   flex-direction: column;
@@ -3602,14 +3606,12 @@ button.market-group:hover:not(:disabled) {
   border-radius: var(--radius);
 }
 
-.market-confirm .groups-ghost-actions button {
-  white-space: nowrap;
+.market-confirm .groups-ghost-actions {
+  flex-wrap: wrap;
 }
 
-.market-accounts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.market-confirm .groups-ghost-actions button {
+  white-space: nowrap;
 }
 
 .market-safe {
@@ -6006,6 +6008,10 @@ span.groups-blocked {
 .add-good strong { color: var(--done); }
 .add-bad { border-color: var(--error); }
 .add-bad strong { color: var(--error); }
+.add-actions button { flex: none; white-space: nowrap; }
+.add-doubt { border-color: var(--waiting); }
+.add-doubt strong { color: var(--waiting); }
+.add-findings { display: grid; gap: 6px; max-height: 240px; overflow-y: auto; }
 .add-finding { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 
 /* The window « a page to change » (decision 821): the page, then what is selected and the changes. */
