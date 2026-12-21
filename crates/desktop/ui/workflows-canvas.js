@@ -4,6 +4,7 @@
 // (workflows-editor.js) owns the blueprint: the canvas only tells it what the hand did. The
 // read-only canvas of a run uses it too, with the state of each node.
 
+import { wheelFactor } from "./artifact-zoom.js";
 import { icon } from "./icons.js";
 import { KIND_ICONS } from "./workflows-board.js";
 import { GRID, KIND_NAMES, NODE_WIDTH, edgeLabel, edgePath, fit, goesBack, guidesOf, nodeLine, onGrid } from "./workflows-graph.js";
@@ -163,7 +164,8 @@ export class WorkflowCanvas {
 
   wheel(event) {
     event.preventDefault();
-    this.zoom(event.deltaY < 0 ? 1.1 : 1 / 1.1, { x: event.clientX, y: event.clientY });
+    // A pinch (ctrl) sends many small turns: each counts for what it is.
+    this.zoom(event.ctrlKey ? wheelFactor(event) : event.deltaY < 0 ? 1.1 : 1 / 1.1, { x: event.clientX, y: event.clientY });
   }
 
   press(event) {

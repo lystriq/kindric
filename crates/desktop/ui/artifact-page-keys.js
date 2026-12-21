@@ -20,11 +20,29 @@
     }
   });
 
-  // With ctrl, the wheel (and a pinch, which comes as one) zooms the page as in a browser.
+  // Whether something under the pointer still scrolls that way, the page itself included.
+  const scrolls = (event, across) => {
+    const delta = across ? event.deltaX : event.deltaY;
+    return event.composedPath().some((node) => {
+      if (!(node instanceof Element)) return false;
+      const room = across ? node.scrollWidth - node.clientWidth : node.scrollHeight - node.clientHeight;
+      const at = across ? node.scrollLeft : node.scrollTop;
+      if (room <= 0 || (delta > 0 ? at >= room - 1 : at <= 0)) return false;
+      const style = getComputedStyle(node);
+      const overflow = across ? style.overflowX : style.overflowY;
+      return node === document.scrollingElement ? overflow !== "hidden" && overflow !== "clip" : overflow === "auto" || overflow === "scroll";
+    });
+  };
+
+  // With ctrl, the wheel (and a pinch, which comes as one) zooms the page around the pointer. Without
+  // it, what the page has no use for goes over a page drawn larger than the window: WebKitGTK does
+  // not hand it to the frame's parent.
   addEventListener(
     "wheel",
     (event) => {
-      if (event.ctrlKey && !event.defaultPrevented) tell(event, { kindric: "wheel", deltaY: event.deltaY, deltaMode: event.deltaMode });
+      if (event.defaultPrevented) return;
+      if (event.ctrlKey) tell(event, { kindric: "wheel", deltaY: event.deltaY, deltaMode: event.deltaMode, x: event.clientX, y: event.clientY });
+      else if (!scrolls(event, Math.abs(event.deltaX) > Math.abs(event.deltaY))) tell(event, { kindric: "scroll", deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode });
     },
     { passive: false },
   );

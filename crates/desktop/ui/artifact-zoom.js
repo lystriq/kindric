@@ -70,19 +70,33 @@ export function resized(view, image, before, stage) {
   return zoomTo(moved, view.scale, { x: stage.width / 2, y: stage.height / 2 }, image, stage);
 }
 
+// The most pixels of one event of the wheel with ctrl that count: a pinch sends a few at a time, a
+// mouse wheel a hundred per notch, which then zooms by a quarter.
+const PINCH_MOST = 19;
+
 // How much a turn of the wheel, or a pinch (which comes as a wheel with ctrl), zooms.
 export function wheelFactor({ deltaY, deltaMode, ctrlKey }) {
-  const lines = deltaMode === 1 ? 16 : 1;
-  return Math.exp(-deltaY * lines * (ctrlKey ? 0.012 : 0.0016));
+  const pixels = deltaY * (deltaMode === 1 ? 16 : 1);
+  return Math.exp(ctrlKey ? -clamp(pixels, -PINCH_MOST, PINCH_MOST) * 0.012 : -pixels * 0.0016);
 }
 
 // How a page is drawn in the stage: the frame's own size in CSS pixels, then its scale and its left
-// edge. `width` is the width the page believes it has, null for the window's: a zoom then leaves it
-// less room, as in a browser. A page wider than the stage is drawn smaller, to be seen whole.
+// edge. `width` is the width the page believes it has, null for the window's. A page wider than the
+// stage is drawn smaller, to be seen whole. Zoomed in, the page keeps its own size and is drawn
+// larger than the stage, as an image is; zoomed out, it is given more room.
 export function pageBox(stage, width, zoom) {
-  const scale = width === null ? zoom : Math.min(1, stage.width / width) * zoom;
-  const own = width ?? stage.width / scale;
-  return { width: own, height: stage.height / scale, scale, x: Math.max((stage.width - own * scale) / 2, 0) };
+  const whole = width === null ? 1 : Math.min(1, stage.width / width);
+  const laid = whole * Math.min(zoom, 1);
+  const scale = whole * zoom;
+  const own = width ?? stage.width / laid;
+  return { width: own, height: stage.height / laid, scale, x: Math.max((stage.width - own * scale) / 2, 0) };
+}
+
+// Where the stage scrolls to once a page drawn as `before` is drawn as `after`, for the point `at`
+// of the page (in its own pixels) to stay where it was. The browser keeps it within the edges.
+export function pageScroll(scroll, at, before, after) {
+  const grown = after.scale - before.scale;
+  return { left: scroll.left + after.x - before.x + at.x * grown, top: scroll.top + at.y * grown };
 }
 
 // The row to show once the one at `index` may have left the list: the file there, else the next one

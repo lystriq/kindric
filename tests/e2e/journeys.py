@@ -1967,7 +1967,7 @@ class ArtifactPageInKindric(Journey):
         self.assertEqual(wait_until("the click", lambda: driver.script("return document.body.dataset.clipboard ?? null;")), "refused ")
         self.assertEqual(driver.script("return getComputedStyle(document.getElementById('hello')).color;"), "rgb(1, 2, 3)")
 
-        # The zoom and the width: the page is told another width, as in a browser.
+        # The zoom: the page keeps its width and is drawn larger, around the pointer.
         def width(of_page: bool = True) -> int:
             driver.parent_frame()
             page = driver.find("#artifacts iframe.artifact-page")
@@ -1978,7 +1978,33 @@ class ArtifactPageInKindric(Journey):
         stage = width(of_page=False)
         self.assertEqual(width(), stage, "the page is as wide as the window")
         driver.press(CONTROL, "+")
-        wait_until("the page zoomed", lambda: abs(width() - stage / 1.25) <= 1)
+
+        def drawn() -> dict:
+            driver.parent_frame()
+            found = driver.script("""
+              const stage = document.querySelector('#artifacts .viewer-frame');
+              const page = stage.querySelector('iframe').getBoundingClientRect();
+              const { left, top } = stage.getBoundingClientRect();
+              return { width: page.width, left: page.left - left, top: page.top - top, scrolls: getComputedStyle(stage).overflowX };""")
+            driver.frame(driver.find("#artifacts iframe.artifact-page"))
+            return found
+
+        larger = wait_until("the page zoomed", lambda: (now := drawn()) and abs(now["width"] - stage * 1.25) <= 1 and now)
+        self.assertEqual(width(), stage, "the page is not laid out again")
+        self.assertEqual(larger["scrolls"], "auto")
+        # WebKit's driver drops the held Ctrl from a wheel action: the event WebKit makes of a pinch is
+        # handed to the page itself, as for the atlas.
+        at = (200, 150)
+        driver.script("""document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: -86, ctrlKey: true, bubbles: true, cancelable: true,
+          clientX: arguments[0], clientY: arguments[1] }));""", *at)
+        pinched = wait_until("the page zoomed again", lambda: (now := drawn()) and now["width"] > larger["width"] + 10 and now)
+        self.assertAlmostEqual(pinched["width"] / larger["width"], 1.256, delta=0.01, msg="a notch zooms by a quarter")
+        for edge, place in (("left", at[0]), ("top", at[1])):
+            before, after = (seen[edge] + place * seen["width"] / stage for seen in (larger, pinched))
+            self.assertAlmostEqual(before, after, delta=2, msg=f"the point under the pointer stays, from the {edge}")
+        # The page fits its own frame: two fingers go over the page drawn larger.
+        driver.script("document.body.dispatchEvent(new WheelEvent('wheel', { deltaX: 40, deltaY: 5, bubbles: true, cancelable: true }));")
+        wait_until("the stage scrolled", lambda: abs(drawn()["left"] - (pinched["left"] - 40)) <= 1)
         driver.press(CONTROL, "0")
         wait_until("the page at its size", lambda: width() == stage)
         for label, expected in (("phone", 390), ("desktop", 1440)):

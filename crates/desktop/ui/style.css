@@ -2328,7 +2328,12 @@ input:focus, select:focus {
 }
 
 .viewer-frame {
-  overflow: auto hidden;
+  overflow: hidden;
+}
+
+/* Drawn larger than the window: two fingers go over it. */
+.viewer-frame.zoomed {
+  overflow: auto;
 }
 
 /* The room the page takes once drawn at its scale: the frame itself keeps its own size. */

@@ -87,6 +87,16 @@ export function loadUnicode11(terminal) {
   terminal.unicode.activeVersion = "11";
 }
 
+// A pinch comes as a wheel with ctrl: a terminal has nothing to zoom, and would scroll. Once open.
+export function ignorePinch(terminal) {
+  const ignore = (event) => {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  terminal.element.addEventListener("wheel", ignore, { capture: true, passive: false });
+}
+
 export function loadWebgl(terminal) {
   try {
     const webgl = new WebglAddon.WebglAddon();
@@ -183,6 +193,7 @@ class PaneView {
     if (this.opened) return;
     this.opened = true;
     this.terminal.open(this.screen);
+    ignorePinch(this.terminal);
     loadWebgl(this.terminal);
     this.observer.observe(this.screen);
     this.fit.fit();

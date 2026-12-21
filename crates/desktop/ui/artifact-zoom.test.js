@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LARGEST_SCALE, fitView, isFitted, matched, nearestShown, pageBox, panned, resized, toggled, wheelFactor, zoomTo } from "./artifact-zoom.js";
+import { LARGEST_SCALE, fitView, isFitted, matched, nearestShown, pageBox, pageScroll, panned, resized, toggled, wheelFactor, zoomTo } from "./artifact-zoom.js";
 
 const stage = { width: 1000, height: 500 };
 const wide = { width: 2000, height: 500 };
@@ -87,16 +87,38 @@ test("the wheel zooms in upwards and out downwards, by the same amount", () => {
   assert.ok(wheelFactor({ deltaY: -10, deltaMode: 0, ctrlKey: true }) > wheelFactor({ deltaY: -10, deltaMode: 0, ctrlKey: false }));
 });
 
-test("a page fills the window, and a zoom leaves it less room", () => {
+test("a notch of a mouse wheel with ctrl zooms by a quarter, whatever the engine counts for it", () => {
+  for (const notch of [{ deltaY: -86, deltaMode: 0 }, { deltaY: -120, deltaMode: 0 }, { deltaY: -3, deltaMode: 1 }]) {
+    const factor = wheelFactor({ ...notch, ctrlKey: true });
+    assert.ok(Math.abs(factor - 1.25) < 0.01, `${factor}`);
+  }
+});
+
+test("a page fills the window, zoomed in it keeps its size, zoomed out it has more room", () => {
   assert.deepEqual(pageBox({ width: 1200, height: 800 }, null, 1), { width: 1200, height: 800, scale: 1, x: 0 });
-  assert.deepEqual(pageBox({ width: 1200, height: 800 }, null, 2), { width: 600, height: 400, scale: 2, x: 0 });
+  assert.deepEqual(pageBox({ width: 1200, height: 800 }, null, 2), { width: 1200, height: 800, scale: 2, x: 0 });
+  assert.deepEqual(pageBox({ width: 1200, height: 800 }, null, 0.5), { width: 2400, height: 1600, scale: 0.5, x: 0 });
 });
 
 test("a page as wide as a phone stands in the middle, one wider than the window is drawn smaller", () => {
   assert.deepEqual(pageBox({ width: 1200, height: 800 }, 390, 1), { width: 390, height: 800, scale: 1, x: 405 });
   assert.deepEqual(pageBox({ width: 720, height: 800 }, 1440, 1), { width: 1440, height: 1600, scale: 0.5, x: 0 });
   // Zoomed past the window, it starts at its left edge and the stage scrolls.
-  assert.deepEqual(pageBox({ width: 600, height: 800 }, 400, 2), { width: 400, height: 400, scale: 2, x: 0 });
+  assert.deepEqual(pageBox({ width: 600, height: 800 }, 400, 2), { width: 400, height: 800, scale: 2, x: 0 });
+});
+
+test("a zoom keeps the point of the page under the pointer", () => {
+  const stage = { width: 1200, height: 800 };
+  for (const width of [null, 390, 1440]) {
+    const at = { x: 300, y: 500 };
+    const seen = (box, scroll) => ({ x: box.x + at.x * box.scale - scroll.left, y: at.y * box.scale - scroll.top });
+    const before = pageBox(stage, width, 2);
+    const after = pageBox(stage, width, 3.5);
+    const scroll = { left: 40, top: 70 };
+    const from = seen(before, scroll);
+    const to = seen(after, pageScroll(scroll, at, before, after));
+    assert.ok(Math.abs(from.x - to.x) < 1e-9 && Math.abs(from.y - to.y) < 1e-9, `${width}`);
+  }
 });
 
 test("once a file left the list, the next one shown comes, else the one before, else none", () => {
