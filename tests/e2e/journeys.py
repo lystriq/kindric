@@ -2491,12 +2491,18 @@ class AtlasZoomWithCtrlWheel(Journey):
         driver.press(CONTROL, ",")
         wait_until("the settings", lambda: dialog_open(driver, "settings"))
         click_text(driver, "#settings .settings-categories li", "memory")
+        driver.script("""window.heldFrames = [];
+          window.drawFrame = window.requestAnimationFrame;
+          window.requestAnimationFrame = (draw) => window.heldFrames.push(draw);""")
         driver.click(driver.find("#settings .memory-atlas-open"))
         wait_until("the atlas", lambda: dialog_open(driver, "atlas"))
         wait_until("the whole map", lambda: self.caption().startswith("type to search"))
         # The map takes the wheel once the memory is read: the cartouche then counts it.
         wait_until("the memory read", lambda: "2 files" in driver.text(driver.find("#atlas .atlas-cartouche-count")))
 
+        # The first frame of the map can come after the zoom is over (seen on 2026-12-21: the zoom was
+        # lost). Its frames are held from the opening until then, so that it always does.
+        self.assertTrue(driver.script("return window.heldFrames.length > 0"), "no frame drawn yet")
         # WebKit's driver drops the held Ctrl from a wheel action (the page sees ctrlKey false), so
         # the wheel event WebKit makes of a pinch is handed to the canvas from the page itself.
         driver.script("""const canvas = arguments[0];
@@ -2508,6 +2514,11 @@ class AtlasZoomWithCtrlWheel(Journey):
             wait_until("zoomed into the project, on its system", lambda: self.caption().startswith("click a planet"))
         except AssertionError as error:
             raise AssertionError(f"{error}; the caption says: {self.caption()!r}") from error
+        # The map then draws from there.
+        driver.script("""window.requestAnimationFrame = window.drawFrame;
+          for (const draw of window.heldFrames.splice(0)) window.requestAnimationFrame(draw);""")
+        time.sleep(1.5)
+        self.assertTrue(self.caption().startswith("click a planet"), self.caption())
 
     @classmethod
     def tearDownClass(cls) -> None:

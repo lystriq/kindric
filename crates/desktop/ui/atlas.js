@@ -237,6 +237,8 @@ export class AtlasWindow {
 
   resetState() {
     this.camera = { target: { x: 0, y: 0, z: 0 }, dist: OVERVIEW_DIST, yaw: START.yaw, pitch: START.pitch };
+    // Known before the first frame, which can be slow: a zoom or a click may come first.
+    this.setAngles();
     this.focus = { project: null, system: null, planet: null };
     this.framed = true;
     this.flight = null;
