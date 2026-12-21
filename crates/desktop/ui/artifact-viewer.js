@@ -32,6 +32,9 @@ export class ArtifactViewer {
     this.view = null;
     // The image kept on the left while two are compared; the file shown is then the right one.
     this.kept = null;
+    // The names of the files the strip had when a file was opened: one kept since is marked new
+    // (decision 858). A file moved to another group keeps its name, so it is not new.
+    this.opened = null;
     this.percent = element("span", "viewer-percent");
     const say = (text) => (this.percent.textContent = text);
     this.views = {
@@ -85,6 +88,7 @@ export class ArtifactViewer {
   show(files, file) {
     const changed = files.length !== this.files.length || files.some((one, index) => !sameFile(one, this.files[index]));
     this.files = files;
+    this.opened ??= new Set(files.map((one) => one.name));
     if (changed) this.drawStrip();
     const at = files.indexOf(file);
     const before = this.file;
@@ -102,6 +106,7 @@ export class ArtifactViewer {
     [...this.strip.children].forEach((thumb, index) => {
       thumb.classList.toggle("selected", index === at);
       thumb.classList.toggle("kept", files[index] === this.kept);
+      thumb.classList.toggle("fresh", !this.opened.has(files[index].name));
     });
     this.strip.children[at]?.scrollIntoView({ block: "nearest", inline: "center" });
     const view = this.views[this.comparing ? "compare" : file.shown];
@@ -159,6 +164,7 @@ export class ArtifactViewer {
   // Nothing shown any more: the file and the strip let go of what they hold.
   clear() {
     this.files = [];
+    this.opened = null;
     this.file = null;
     this.kept = null;
     this.view?.clear();

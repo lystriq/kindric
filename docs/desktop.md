@@ -193,7 +193,7 @@ Sessions keep the files they made for you (a page, an image, a PDF) with the `ke
 
 A file can also be dragged onto a group of the bar.
 
-A file opens over the whole window, above a strip of the other files kindric shows (those of the group chosen in the bar):
+A file opens over the whole window, above a strip of the other files kindric shows (those of the group chosen in the bar), the newest on the left. A file kept while one is open comes in on the left of the strip, marked new, and the file open stays:
 
 | Key or gesture | Effect |
 | --- | --- |

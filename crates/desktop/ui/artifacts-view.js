@@ -57,10 +57,11 @@ export class ArtifactsView extends ArtifactsBoard {
     return groupsOfSession(blocks, this.made);
   }
 
-  // Read again each time: the session keeps files meanwhile. A file open, or a step over the
-  // list, is left as it is: the list is read once back on it.
+  // Read again each time: the session keeps files meanwhile. A file open stays open, its strip
+  // takes the new ones in (decision 858); a step over the list is left as it is: the list is read
+  // once back on it.
   async show() {
-    if (this.mode !== "list") {
+    if (this.covered()) {
       this.late = true;
       return;
     }
@@ -79,7 +80,7 @@ export class ArtifactsView extends ArtifactsBoard {
       return;
     }
     if (reading !== this.reading) return;
-    if (this.mode !== "list") {
+    if (this.covered()) {
       this.late = true;
       return;
     }
