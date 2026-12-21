@@ -48,6 +48,8 @@ pub struct SessionRow {
     /// Only background sessions have one, and only they can be opened here.
     pub short_id: Option<String>,
     pub state: &'static str,
+    /// Paused by Claude Code's daemon, not stopped: it stays in the bar (decision 859).
+    pub retired: bool,
     pub isolated: bool,
     /// The tab the session belongs to: its project's, else "other". Set by `assign`.
     pub tab: PaneId,
@@ -122,6 +124,7 @@ fn row(position: usize, session: &SessionInfo, unread: usize, finished: bool) ->
         waiting_for: session.waiting_for.clone(),
         short_id: session.short_id.clone(),
         state: session.state.label(),
+        retired: session.retired,
         isolated: session.isolated,
         tab: 0,
         unread,
@@ -396,6 +399,7 @@ mod tests {
 
     fn session(account: &str, name: &str, isolated: bool) -> SessionInfo {
         SessionInfo {
+            retired: false,
             account: account.into(),
             short_id: Some("abc".into()),
             session_id: format!("{account}-{name}"),

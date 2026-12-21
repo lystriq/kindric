@@ -133,6 +133,7 @@ mod tests {
 
     fn session(account: &str, id: &str, agent: Agent) -> SessionInfo {
         SessionInfo {
+            retired: false,
             account: account.into(),
             short_id: Some(id.into()),
             session_id: id.into(),

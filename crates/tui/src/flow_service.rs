@@ -529,6 +529,7 @@ mod tests {
 
     fn session(id: &str, state: SessionState, waiting_for: Option<&str>) -> SessionInfo {
         SessionInfo {
+            retired: false,
             account: "louis".into(),
             short_id: Some(format!("{id}-short")),
             session_id: id.into(),

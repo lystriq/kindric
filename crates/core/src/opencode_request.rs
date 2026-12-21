@@ -215,6 +215,7 @@ mod tests {
 
     fn session(state: SessionState, waiting_for: Option<&str>, agent: Agent) -> SessionInfo {
         SessionInfo {
+            retired: false,
             account: "oc".into(),
             short_id: Some("ses_a".into()),
             session_id: "ses_a".into(),

@@ -933,6 +933,7 @@ mod tests {
 
     fn session(account: &str, name: &str, session_id: &str, short_id: Option<&str>) -> SessionInfo {
         SessionInfo {
+            retired: false,
             account: account.into(),
             short_id: short_id.map(Into::into),
             session_id: session_id.into(),

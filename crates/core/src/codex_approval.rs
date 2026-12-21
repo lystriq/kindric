@@ -99,6 +99,7 @@ mod tests {
 
     fn session(state: SessionState, waiting_for: Option<&str>, agent: Agent) -> SessionInfo {
         SessionInfo {
+            retired: false,
             account: "cx".into(),
             short_id: Some("01a1ff2c".into()),
             session_id: "01a1ff2c".into(),

@@ -399,6 +399,7 @@ mod tests {
         let task = r#"{"id":"1","subject":"Read","description":"d","activeForm":"Reading","status":"in_progress"}"#;
         std::fs::write(dir.join("tasks/abcd-1234/1.json"), task).unwrap();
         let mut sessions = vec![SessionInfo {
+            retired: false,
             account: "pro".to_string(),
             state: accounts::SessionState::Working,
             short_id: Some("abc".to_string()),
@@ -440,6 +441,7 @@ mod tests {
 
     fn session_in(state: SessionState) -> SessionInfo {
         SessionInfo {
+            retired: false,
             account: "louis".into(),
             short_id: Some("bbbbbbbb".into()),
             session_id: "bbbb-2222".into(),
