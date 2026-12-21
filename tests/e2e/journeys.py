@@ -266,6 +266,52 @@ class HiddenThenFoundWithCtrlP(Journey):
         wait_until("the session started again", lambda: fake_running("to-hide"))
 
 
+class HiddenAfterAClear(Journey):
+    """A session hidden after a `/clear` stays hidden once Claude Code lists it without a process,
+    under its first session id; so does one an older version noted by its id after the `/clear`."""
+
+    started = [("cleared", "one work:0"), ("noted-before", "two work:0"), ("witness", "three work:0")]
+    KEPT = os.path.join(HOME, ".local/share/kindric/sessions.json")
+
+    @classmethod
+    def before_app(cls) -> None:
+        for name in ("cleared", "noted-before"):
+            wait_until("the turn over", lambda name=name: (fake_detail(name) or "working").startswith("working") is False)
+            accounts("run", ACCOUNT, "clear", next(session["id"] for session in fake_sessions() if session.get("name") == name))
+        os.makedirs(os.path.dirname(cls.KEPT), exist_ok=True)
+        with open(cls.KEPT, "w", encoding="utf-8") as file:
+            json.dump({cls.session("noted-before")["cleared"]: {"hidden": True}}, file)
+        retire(["noted-before"])
+
+    @staticmethod
+    def session(name: str) -> dict[str, Any]:
+        return next(session for session in fake_sessions() if session.get("name") == name)
+
+    def test_stays_hidden(self) -> None:
+        driver = self.driver
+        wait_until("the session in the bar", lambda: chip_state(driver, "cleared"))
+        self.assertIsNone(chip(driver, "noted-before"), "hidden by an older version")
+        open_from_bar(driver, "cleared")
+        driver.press(CONTROL, SHIFT, "k")
+        wait_until("the question before hiding", lambda: dialog_open(driver, "confirm-hide"))
+        driver.click(driver.find("#hide-form button[type=submit]"))
+        wait_until("the session gone from the bar", lambda: chip_state(driver, "cleared") is None)
+        # Claude Code keeps the state such a session was in, "done", rather than "stopped".
+        retire(["cleared"])
+
+        type(self).restart()
+        driver = self.driver
+        wait_until("the witness in the bar", lambda: chip_state(driver, "witness"))
+        driver.press(CONTROL, "p")
+        wait_until("the session finder", lambda: dialog_open(driver, "picker"))
+        found = wait_until("both in the finder", lambda: (rows := dict(picker_rows(driver))).keys() >= {"cleared", "noted-before"} and rows)
+        for name in ("cleared", "noted-before"):
+            self.assertIn("hidden", found[name], name)
+            self.assertIsNone(chip(driver, name), f"{name} not in the bar")
+        with open(self.KEPT, encoding="utf-8") as file:
+            self.assertEqual(json.load(file), {self.session(name)["id"]: {"hidden": True} for name in ("cleared", "noted-before")}, "kept by short id")
+
+
 class RenamedWithF2(Journey):
     """F2 gives the session of the pane a short name: the bar shows it, and so does the next start."""
 
