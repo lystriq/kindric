@@ -42,11 +42,11 @@ pub struct Injection {
     pub warnings: Vec<String>,
 }
 
-/// Claude Code's subcommands, aliases included, as `claude --help` lists them in 2.1.318. They
+/// Claude Code's subcommands, aliases included, as `claude --help` lists them in 2.1.353. They
 /// open no conversation, so they never receive the memory.
-pub const SUBCOMMANDS: [&str; 21] = [
-    "agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import", "install", "logs", "mcp", "plugin",
-    "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill", "ultrareview", "update", "upgrade",
+pub const SUBCOMMANDS: [&str; 22] = [
+    "accept-program", "agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import", "install", "logs", "mcp",
+    "plugin", "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill", "ultrareview", "update", "upgrade",
 ];
 
 /// Whether `claude <args>` opens a conversation: its first argument that is not an option is not
