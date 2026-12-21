@@ -1,5 +1,5 @@
 // What the files view of a session shows (files-view.js), without the page: the folders the
-// session works in, the tree of a folder, what "find a file" keeps, and the lines that changed.
+// session works in, the changed files by folder, the tree of a folder, and what "find a file" keeps.
 
 // Past this many lines the tree says how many it leaves out: every line is a node of the page.
 export const MOST_ROWS = 500;
@@ -94,18 +94,32 @@ export function foundRows(names, query, most = MOST_ROWS) {
   return { rows: found.slice(0, most).map((path) => ({ type: "file", name: path, path, depth: 0 })), more: Math.max(found.length - most, 0) };
 }
 
-// The numbers, in the file as it is now, of the lines a diff added.
-export function changedLines(diff) {
-  const changed = new Set();
-  let line = 0;
-  for (const text of diff.split("\n")) {
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(text);
-    if (hunk) line = Number(hunk[1]);
-    else if (line === 0) continue;
-    else if (text.startsWith("+")) changed.add(line++);
-    else if (text.startsWith(" ")) line += 1;
+// The changed files, under the folder each is in: `{ type: "group", name }` before the files of
+// each folder, by path, those at the top first, without a head. A file is
+// `{ type: "file", name, path, depth: 0 }`.
+export function changedRows(files) {
+  const groups = new Map();
+  for (const file of files) {
+    const cut = file.path.lastIndexOf("/");
+    const folder = cut === -1 ? "" : file.path.slice(0, cut + 1);
+    if (!groups.has(folder)) groups.set(folder, []);
+    groups.get(folder).push({ type: "file", name: file.path.slice(cut + 1), path: file.path, depth: 0 });
   }
-  return changed;
+  const rows = [];
+  for (const folder of [...groups.keys()].sort((one, other) => one.localeCompare(other))) {
+    if (folder) rows.push({ type: "group", name: folder });
+    rows.push(...groups.get(folder).sort(byName));
+  }
+  return rows;
+}
+
+// How much the changed `files` change: how many, lines added and removed (a binary file counts
+// none), and how many of `squares` the added lines fill.
+export function changeTotals(files, squares = 5) {
+  const added = files.reduce((sum, file) => sum + (file.added ?? 0), 0);
+  const removed = files.reduce((sum, file) => sum + (file.removed ?? 0), 0);
+  const green = added + removed === 0 ? 0 : Math.round((squares * added) / (added + removed));
+  return { files: files.length, added, removed, green };
 }
 
 // The whole path of the file `name` of `directory`, with the separators of that folder.

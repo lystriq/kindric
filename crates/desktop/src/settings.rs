@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// The colors a theme may set: the color variables of `style.css`, without `--`.
-pub const COLORS: [&str; 20] = [
+pub const COLORS: [&str; 29] = [
     "background",
     "surface",
     "raised",
@@ -28,6 +28,15 @@ pub const COLORS: [&str; 20] = [
     "done",
     "error",
     "on-accent",
+    "context",
+    "add-text",
+    "add-back",
+    "add-sign",
+    "add-strong",
+    "del-text",
+    "del-back",
+    "del-sign",
+    "del-strong",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

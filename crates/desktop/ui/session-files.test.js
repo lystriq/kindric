@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { changedLines, foldersTo, foundRows, letterOf, treeOf, treeRows, wholePath, workFolders } from "./session-files.js";
+import { changedRows, changeTotals, foldersTo, foundRows, letterOf, treeOf, treeRows, wholePath, workFolders } from "./session-files.js";
 
 const file = (path, type = "modified") => ({ path, kind: { type }, added: 1, removed: 0 });
 const changes = (copy, ...files) => ({ type: "changes", copy, base: "abc", files });
@@ -59,10 +59,17 @@ test("a search takes every word anywhere in the path, names first", () => {
   assert.deepEqual(found("nothing"), []);
 });
 
-test("the changed lines are those of the file as it is now", () => {
-  const diff = ["diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ -1,3 +1,4 @@ top", " one", "-two", "+2", "+2b", " three", "@@ -10 +11 @@", "-ten", "+10", "\\ No newline at end of file", ""].join("\n");
-  assert.deepEqual([...changedLines(diff)], [2, 3, 11]);
-  assert.deepEqual([...changedLines("")], []);
+test("the changed files under their folder, those at the top first", () => {
+  const files = [file("src/tax.rs"), file("README.md", "added"), file("tests/cart.rs"), file("src/cart.rs"), file("src/lib/a.rs")];
+  const shown = changedRows(files).map((row) => (row.type === "group" ? `[${row.name}]` : `${row.name} ${row.path}`));
+  assert.deepEqual(shown, ["README.md README.md", "[src/]", "cart.rs src/cart.rs", "tax.rs src/tax.rs", "[src/lib/]", "a.rs src/lib/a.rs", "[tests/]", "cart.rs tests/cart.rs"]);
+  assert.deepEqual(changedRows([]), []);
+});
+
+test("how much the files change, a binary one counting no line", () => {
+  const files = [{ ...file("a"), added: 8, removed: 7 }, { ...file("b"), added: 26, removed: 0 }, { ...file("c"), added: null, removed: null }];
+  assert.deepEqual(changeTotals(files), { files: 3, added: 34, removed: 7, green: 4 });
+  assert.deepEqual(changeTotals([]), { files: 0, added: 0, removed: 0, green: 0 });
 });
 
 test("a whole path takes the separators of its folder", () => {
