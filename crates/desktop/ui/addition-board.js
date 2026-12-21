@@ -74,15 +74,14 @@ export function firstChoice(choices, cwd) {
   return ordered(choices, cwd)[0] ?? null;
 }
 
-// The steps of the review, as the marketplace runs them for this kind.
-export function reviewSteps(request, account) {
-  const reader = `sonnet reads it, on ${account}`;
-  if (request.kind === "plugin") return ["git fetches it at its listed commit", "pattern reader", reader];
-  if (request.entry.kind === "remote") return ["asks the server what it offers", "pattern reader", reader];
-  return ["installs the package without running it", "checks it against known malicious packages", "pattern reader", reader];
+// The steps of adding it, as kindric runs them for this kind.
+export function checkSteps(request) {
+  if (request.kind === "plugin") return ["git fetches it at its listed commit", "kindric reads its files"];
+  if (request.entry.kind === "remote") return ["asks the server what it offers", "kindric reads its answer"];
+  return ["installs the package without running it", "checks it against known malicious packages", "kindric reads its files"];
 }
 
-// What the session is told once the review is over, from what adding answered.
+// What the session is told once kindric checked it, from what adding answered.
 export function outcomeOf(result, zone) {
   if (result.installed) return { kind: "added", place: placeName(zone) };
   return { kind: "flagged", summary: result.verdict.summary };

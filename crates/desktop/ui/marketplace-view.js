@@ -1,7 +1,7 @@
 // The view « marketplace » of the page of the groups: the directory of plugins Claude Code keeps,
 // to search, sort by what they give (skills, mcp, mods), filter by who reviewed them, and read
-// one by one; and add one to a project once a
-// session of Claude, without any tool, read it and found nothing wrong (decisions 615, 616).
+// one by one; and add one to a project once kindric
+// checked it (decisions 615, 860): what it finds doubtful is shown, and the user decides (861).
 // Its other source, the official MCP Registry, is searched by name and read (decisions 630, 631).
 
 import {
@@ -10,6 +10,8 @@ import {
   SOURCES,
   addable,
   PACKAGE_NOTE,
+  PLUGIN_NOTE,
+  REMOTE_NOTE,
   addedAsInstalled,
   answerLines,
   busy,
@@ -20,6 +22,7 @@ import {
   registryKind,
   registryWay,
   settingLines,
+  toAccept,
   contentsChips,
   contentsLines,
   contentsSource,
@@ -34,8 +37,6 @@ import {
   insideLines,
   kindCounts,
   repoText,
-  reviewAccounts,
-  reviewOn,
   reviewText,
   reviewedBy,
   updatedText,
@@ -61,18 +62,16 @@ function element(tag, className, text) {
 }
 
 export class MarketplaceView {
-  // `context()`: the accounts (`{ name, agent }`) and the open sessions of the window.
+  // `context()`: the open sessions of the window.
   constructor(section, { context }) {
     this.context = context;
-    this.groups = [];
     this.projects = [];
     // The list « add to a project… » open for a plugin: its id, the search typed, the line picked.
     this.picking = null;
     this.installed = [];
     // The servers of the registry kindric added, project by project.
     this.added = [];
-    this.usages = [];
-    // The plugin being added: its project, the account of the review, and how far it went.
+    // The plugin being added: its project, and how far it went.
     this.adding = null;
     this.section = section;
     this.search = section.querySelector(".market-search");
@@ -112,9 +111,8 @@ export class MarketplaceView {
     section.addEventListener("keydown", (event) => this.onKey(event));
   }
 
-  // Reads the directory once; Claude Code refreshes it, kindric only reads it. The projects, the
-  // groups (whose closed ones keep their accounts out of the review), the plugins already added
-  // and the use of the accounts are read each time.
+  // Reads the directory once; Claude Code refreshes it, kindric only reads it. The projects and
+  // what kindric already added are read each time.
   async show() {
     if (!this.catalog && this.from === "plugins") {
       this.renderSources();
@@ -128,19 +126,14 @@ export class MarketplaceView {
         this.catalogError = `${error}`;
       }
     }
-    const names = this.context().accounts.map((account) => account.name);
-    const [projects, groups, installed, usages, added] = await Promise.all([
+    const [projects, installed, added] = await Promise.all([
       invoke("projects_overview").catch(() => []),
-      invoke("groups_overview").catch(() => []),
       invoke("marketplace_installed").catch(() => []),
-      invoke("account_usage", { accounts: names }).catch(() => []),
       invoke("registry_added").catch(() => []),
     ]);
     this.projects = projects;
-    this.groups = groups;
     this.installed = installed;
     this.added = added;
-    this.usages = usages;
     this.render();
   }
 
@@ -287,17 +280,14 @@ export class MarketplaceView {
     const lines = [this.addTo(item)];
     const adding = this.adding?.id === item.id ? this.adding : null;
     const reading = item.server ? (item.server.kind === "remote" ? "reading what it answers" : "installing and checking it") : "fetching it";
-    if (adding?.stage === "confirm") lines.push(this.confirm(item, adding));
-    if (adding?.stage === "running") lines.push(element("p", "groups-note", `${reading}, then ${reviewOn(adding.account, this.usages)}: a minute or two`));
-    if (adding?.stage === "signing") lines.push(element("p", "groups-note", "finish signing in on the page your browser opened: kindric waits ten minutes, then reads it again and has it reviewed"));
+    if (adding?.stage === "running") lines.push(element("p", "groups-note", `${reading}, then checking what it holds, for ${placeName(adding.zone)}: up to a minute`));
+    if (adding?.stage === "signing") lines.push(element("p", "groups-note", "finish signing in on the page your browser opened: kindric waits ten minutes, then checks it"));
     if (adding?.stage === "done") lines.push(...this.outcome(adding, item));
-    if (!adding && item.server && item.server.kind !== "remote") lines.push(element("p", "groups-note", PACKAGE_NOTE));
-    if (!adding && item.server?.kind === "remote") lines.push(element("p", "groups-note", "Before it goes into a project, kindric asks it for its tools, prompts and resources without calling any, and a session of Claude with no tool reads them with its entry in the registry, looking for prompt injection and tools that do not match what it says it does. Nothing is added unless it finds none. At each start of a session kindric asks it again and holds it back if its answer changed. A server can still show kindric one answer and a session another, or change during a session."));
-    if (!adding && !item.server) lines.push(element("p", "groups-note", "Before it is added, a session of Claude with no tool reads every file of it, looking for prompt injection and suspicious code. Nothing is added unless it finds none."));
+    if (!adding) lines.push(element("p", "groups-note", !item.server ? PLUGIN_NOTE : item.server.kind === "remote" ? REMOTE_NOTE : PACKAGE_NOTE));
     return lines;
   }
 
-  // A server of the registry as the list of projects and the review take a plugin.
+  // A server of the registry as the list of projects and adding take a plugin.
   serverItem(server) {
     return { id: `registry:${server.name}@${server.version}`, slug: server.name, name: server.title ?? server.name, server };
   }
@@ -390,12 +380,12 @@ export class MarketplaceView {
   }
 
   // The projects where a start found the server answering otherwise, each with a button to have it
-  // reviewed again on an account.
+  // checked again.
   changedLines(plugin, choices) {
     const added = addedAsInstalled(this.added).filter((entry) => entry.slug === plugin.slug && entry.changed);
     return added.map((entry) => {
       const line = element("p", "groups-project-warning", `${placeName(entry.zone)}: ${changedText(entry.changed)} `);
-      const again = element("button", "groups-create market-again", "review again");
+      const again = element("button", "groups-create market-again", "check again");
       again.type = "button";
       again.disabled = busy(this.adding);
       const choice = choices.find((found) => found.zone === entry.zone);
@@ -469,12 +459,11 @@ export class MarketplaceView {
     return pick;
   }
 
+  // Adds it to the place picked.
   choose(plugin, choice) {
-    const { accounts } = this.context();
     this.picking = null;
-    this.adding = { id: plugin.id, zone: choice.zone, account: reviewAccounts(accounts, this.usages, this.closedAccounts()).pick, stage: "confirm", others: false };
-    this.render();
-    this.reveal(".market-confirm");
+    this.adding = { id: plugin.id, zone: choice.zone };
+    return this.add(plugin, this.adding);
   }
 
   // Scrolls the panel to `selector`, below the contents of a long plugin.
@@ -482,47 +471,35 @@ export class MarketplaceView {
     this.detail.querySelector(selector)?.scrollIntoView({ block: "nearest" });
   }
 
-  closedAccounts() {
-    return this.groups.filter((group) => group.closed).flatMap((group) => group.members.map((member) => member.name));
+  // `accepted`: the code of the findings the user accepted, null the first time.
+  async add(plugin, adding, accepted = null) {
+    adding.stage = "running";
+    adding.error = null;
+    adding.result = null;
+    this.render();
+    try {
+      adding.result = plugin.server
+        ? await invoke("registry_add", { zone: adding.zone, name: plugin.server.name, version: plugin.server.version, accepted })
+        : await invoke("marketplace_add", { zone: adding.zone, id: plugin.id, accepted });
+    } catch (error) {
+      adding.error = `${error}`;
+    }
+    adding.stage = "done";
+    await this.reloadAdded();
+    this.render();
+    if (toAccept(adding.result)) this.reveal(".market-confirm");
   }
 
-  // Which account reviews it, changeable in one click; the accounts of closed groups behind
-  // « other accounts… ».
+  // Something doubtful was found and nothing is added yet: the user reads it and decides.
   confirm(plugin, adding) {
+    const { verdict, accept } = adding.result;
     const box = element("div", "market-confirm");
-    const { accounts } = this.context();
-    const choice = reviewAccounts(accounts, this.usages, this.closedAccounts());
-    if (!adding.account) {
-      box.append(element("p", "market-error", "No Claude Code account outside a closed group can review it: add one, or pick an account below."));
-    } else {
-      box.append(element("p", "", `${reviewOn(adding.account, this.usages)}, then add to ${placeName(adding.zone)}`));
-    }
-    const chips = element("div", "market-accounts");
-    const names = adding.others ? [...choice.open, ...choice.closed] : choice.open;
-    for (const name of names) {
-      const chip = element("button", "groups-account", name);
-      chip.type = "button";
-      chip.setAttribute("aria-pressed", String(name === adding.account));
-      chip.addEventListener("click", () => {
-        adding.account = name;
-        this.render();
-      });
-      chips.append(chip);
-    }
-    if (!adding.others && choice.closed.length) {
-      const more = element("button", "market-more", "other accounts…");
-      more.type = "button";
-      more.addEventListener("click", () => {
-        adding.others = true;
-        this.render();
-      });
-      chips.append(more);
-    }
+    box.append(element("p", "", `not added yet: ${verdict.summary}`));
+    for (const finding of verdict.findings) box.append(element("p", "market-finding", findingText(finding)));
     const actions = element("div", "groups-ghost-actions");
-    const go = element("button", "groups-create", `review and add to ${placeName(adding.zone)}`);
+    const go = element("button", "groups-create", `add to ${placeName(adding.zone)} anyway`);
     go.type = "button";
-    go.disabled = !adding.account;
-    go.addEventListener("click", () => this.add(plugin, adding));
+    go.addEventListener("click", () => this.add(plugin, adding, accept));
     const cancel = element("button", "", "cancel");
     cancel.type = "button";
     cancel.addEventListener("click", () => {
@@ -530,25 +507,8 @@ export class MarketplaceView {
       this.render();
     });
     actions.append(go, cancel);
-    box.append(chips, actions);
+    box.append(actions);
     return box;
-  }
-
-  async add(plugin, adding) {
-    adding.stage = "running";
-    adding.error = null;
-    adding.result = null;
-    this.render();
-    try {
-      adding.result = plugin.server
-        ? await invoke("registry_add", { account: adding.account, zone: adding.zone, name: plugin.server.name, version: plugin.server.version })
-        : await invoke("marketplace_add", { account: adding.account, zone: adding.zone, id: plugin.id });
-    } catch (error) {
-      adding.error = `${error}`;
-    }
-    adding.stage = "done";
-    await this.reloadAdded();
-    this.render();
   }
 
   // The server wants an account: kindric signs in to it in the browser, then adds it again.
@@ -599,11 +559,11 @@ export class MarketplaceView {
       }
       return [line];
     }
-    const { verdict, inside, installed, account, cached, costUsd, signedIn } = adding.result;
+    const { verdict, inside, installed, signedIn } = adding.result;
     const blocks = [];
-    if (installed) {
-      const cost = costUsd ? ` · ${costUsd.toFixed(2)} $` : "";
-      blocks.push(element("p", "market-safe", `added to ${placeName(adding.zone)} · reviewed safe on ${account}${cached ? " (reviewed before)" : cost}`));
+    if (toAccept(adding.result)) blocks.push(this.confirm(item, adding));
+    else if (installed) {
+      blocks.push(element("p", "market-safe", `added to ${placeName(adding.zone)} · ${verdict.verdict === "doubtful" ? "you accepted what kindric found" : "checked by kindric"}`));
       if (signedIn) blocks.push(element("p", "muted", "signed in: Claude Code sessions get it, Codex and OpenCode do not for now"));
       const open = projectChoices(this.projects, { installed: [], slug: "", sessions: this.context().sessions, global: true }).find((choice) => choice.zone === adding.zone)?.open ?? 0;
       if (open) blocks.push(element("p", "muted", `applies when its ${open} open session${open === 1 ? "" : "s"} start again`));
@@ -611,11 +571,11 @@ export class MarketplaceView {
       blocks.push(element("p", "groups-project-warning", `not added: ${verdict.summary}`));
       for (const finding of verdict.findings) blocks.push(element("p", "market-finding", findingText(finding)));
     }
-    if (installed && verdict.summary) blocks.push(element("p", "muted", verdict.summary));
-    const patterns = patternLines(adding.result.patterns);
+    // Not added: the findings above say it all.
+    const patterns = installed ? patternLines(adding.result.patterns) : [];
     if (patterns.length) {
       const box = element("div", "market-inside");
-      box.append(element("h3", "", "kindric's pattern reader"));
+      box.append(element("h3", "", "what kindric noted in its files"));
       for (const line of patterns) box.append(element("p", line.blocking ? "market-error" : "", line.text));
       blocks.push(box);
     }
@@ -726,7 +686,7 @@ export class MarketplaceView {
       const box = element("div", "market-inside");
       box.append(element("h3", "", way.remote ? `address · ${way.remote.transport}` : `${way.package.registry} package · ${way.package.transport}`));
       box.append(element("p", "market-command", commandText(server)));
-      if (way.remote) box.append(element("p", "muted", "remote: can change after review"));
+      if (way.remote) box.append(element("p", "muted", "remote: can change once added"));
       else if (server.kind !== "other") box.append(element("p", "muted", "package: this version only, installed and kept as it was read"));
       lines.push(box);
       const asked = way.remote

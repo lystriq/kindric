@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KINDS, addable, addedAsInstalled, answerLines, busy, changedText, needsSignIn, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, placeName, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import { KINDS, addable, addedAsInstalled, answerLines, busy, changedText, needsSignIn, toAccept, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, placeName, projectChoices, projectsHolding, repoText, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
 
 // The shape `marketplace_catalog` sends, as kindric-accounts' test of it fixes it.
 const plugin = (name, review, more = {}) => ({ id: name, name, slug: name.toLowerCase(), summary: "", version: null, publisher: null, repository: `https://github.com/x/${name.toLowerCase()}`, path: null, commit: "abc1234", review, claudeCode: true, documentation: null, ...more });
@@ -40,16 +40,14 @@ test("a repository, a review and a date read as a few words", () => {
   assert.equal(updatedText(null), "date unknown");
 });
 
-test("the review runs on the open Claude Code account that used the least of its five hours", () => {
-  const accounts = [{ name: "louis", agent: "claude-code" }, { name: "lystriq", agent: "claude-code" }, { name: "pro", agent: "claude-code" }, { name: "louiscod", agent: "codex" }, { name: "joe", agent: "claude-code" }];
-  const usages = [{ name: "louis", five_hour: 40 }, { name: "lystriq", five_hour: 12 }, { name: "pro", five_hour: 1 }, { name: "louiscod", five_hour: 0 }];
-  assert.deepEqual(reviewAccounts(accounts, usages, ["pro"]), { pick: "lystriq", open: ["lystriq", "louis", "joe"], closed: ["pro"] });
-  assert.equal(reviewAccounts([{ name: "louiscod", agent: "codex" }], usages, []).pick, null, "Codex cannot review");
-  assert.equal(reviewOn("lystriq", usages), "review on lystriq · 12 % of 5h used");
-  assert.equal(reviewOn("joe", usages), "review on joe");
+test("only a doubtful find not added yet asks the user", () => {
+  assert.equal(toAccept({ installed: false, accept: "af63", verdict: { verdict: "doubtful" } }), true);
+  assert.equal(toAccept({ installed: true, accept: null, verdict: { verdict: "doubtful" } }), false, "accepted already");
+  assert.equal(toAccept({ installed: false, accept: null, verdict: { verdict: "flagged" } }), false, "never added");
+  assert.equal(toAccept(null), false);
 });
 
-test("what the review found and what kindric found read as lines", () => {
+test("the findings and what a plugin holds read as lines", () => {
   assert.equal(findingText({ file: "hooks/check.sh", line: 2, kind: "code", why: "curl | sh" }), "hooks/check.sh:2 · code · curl | sh");
   assert.equal(findingText({ file: "SKILL.md", line: null, kind: "injection", why: "asks for the ssh key" }), "SKILL.md · injection · asks for the ssh key");
   const inside = { hooks: ["curl x | sh"], servers: [], scripts: ["hooks/a.sh"], skills: ["tidy"], commands: [], agents: ["critic"] };
@@ -209,12 +207,12 @@ test("what a server asks for reads one line each, secrets marked", () => {
 });
 
 test("the servers kindric added read as the plugins it added, and what a server answered as lines", () => {
-  const added = [{ zone: "game", name: "weather", origin: { registry: "ai.example/weather", version: "1.0.0", account: "louis", reviewedAt: 1 } }];
+  const added = [{ zone: "game", name: "weather", origin: { registry: "ai.example/weather", version: "1.0.0", reviewedAt: 1 } }];
   assert.deepEqual(addedAsInstalled(added), [{ zone: "game", slug: "ai.example/weather", name: "weather", changed: null }]);
   const changed = [{ ...added[0], origin: { ...added[0].origin, changed: { at: 2, blocked: true } } }];
   assert.deepEqual(addedAsInstalled(changed)[0].changed, { at: 2, blocked: true });
-  assert.equal(changedText({ at: 2, blocked: true }), "answers otherwise than when it was reviewed, with text written to steer an AI: given to no session until it is reviewed again");
-  assert.equal(changedText({ at: 2, blocked: false }), "answers otherwise than when it was reviewed: given to no session until it is reviewed again");
+  assert.equal(changedText({ at: 2, blocked: true }), "answers otherwise than when it was added, with text written to steer an AI: given to no session until it is checked again");
+  assert.equal(changedText({ at: 2, blocked: false }), "answers otherwise than when it was added: given to no session until it is checked again");
   assert.deepEqual(projectsHolding(addedAsInstalled(added), "ai.example/weather"), ["game"]);
   assert.deepEqual(answerLines({ tools: ["forecast", "alerts"], prompts: [], resources: ["cities"] }), [
     { title: "tools", items: ["forecast", "alerts"] },

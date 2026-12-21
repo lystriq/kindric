@@ -38,7 +38,6 @@ pub mod overview;
 pub mod package_add;
 pub mod package_check;
 pub mod package_install;
-pub mod package_review;
 pub mod page_edit;
 pub mod permission;
 pub mod progress;

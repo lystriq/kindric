@@ -15,7 +15,7 @@ The server gives every session twelve tools:
 | `list_artifacts` | List the files kept for this project, with their paths |
 | `edit_page` | Show you an HTML page it wrote, for you to change by hand in kindric's window; the call returns your changes, or your approval. See [A session shows a page to change](desktop.md#a-session-shows-a-page-to-change) |
 | `search` | Search the MCP servers of the official MCP Registry and the plugins of the marketplace, and say which ones kindric can add. Adds nothing. Claude Code does not ask before it runs |
-| `add` | Ask to add a server or a plugin found with `search`. kindric opens its own window where you pick where it goes and have it reviewed, or refuse; the call returns once it is added or refused. See [A session asks to add](desktop.md#a-session-asks-to-add) |
+| `add` | Ask to add a server or a plugin found with `search`. kindric opens its own window where you pick where it goes, or refuse; the call returns once it is added or refused. See [A session asks to add](desktop.md#a-session-asks-to-add) |
 | `list_workflows` | List the [workflows](workflows.md): name, id, what each does, its inputs, what keeps it from running |
 | `run_workflow` | Launch a workflow on the session's project; the session gets a message when the run ends. See [From a session](workflows.md#from-a-session) |
 | `read_run` | Where a run is, its steps and what each gave; without an id, the runs the session launched |

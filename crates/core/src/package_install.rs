@@ -1,7 +1,7 @@
-//! Installing a package of the registry before its review (decision 652): npm or PyPI, at one
+//! Installing a package of the registry before kindric checks it (decision 652): npm or PyPI, at one
 //! version, into a folder of its own in kindric's data, with no install script run and nothing
 //! newer than a minimum age, the package or any of its dependencies. Nothing of it runs here: what
-//! is installed is only read, then reviewed.
+//! is installed is only read.
 
 use std::fs;
 use std::io;

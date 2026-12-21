@@ -115,29 +115,12 @@ export function updatedText(fetchedAt) {
   return `updated ${date.getDate()} ${MONTHS[date.getMonth()]}`;
 }
 
-// The account a review runs on: a Claude Code account outside every closed group, the one that
-// used the least of its five hours (one without figures comes after those with). Codex and
-// OpenCode accounts cannot run the review. `closed`: the accounts of closed groups.
-export function reviewAccounts(accounts, usages, closed) {
-  const used = (name) => usages.find((usage) => usage.name === name)?.five_hour;
-  const claude = accounts.filter((account) => account.agent === "claude-code");
-  const open = claude.filter((account) => !closed.includes(account.name));
-  const rank = (account) => used(account.name) ?? Number.POSITIVE_INFINITY;
-  const sorted = [...open].sort((a, b) => rank(a) - rank(b));
-  return {
-    pick: sorted[0]?.name ?? null,
-    open: sorted.map((account) => account.name),
-    closed: claude.filter((account) => closed.includes(account.name)).map((account) => account.name),
-  };
+// kindric found something doubtful and added nothing: the user reads it and decides.
+export function toAccept(result) {
+  return Boolean(result && !result.installed && result.accept);
 }
 
-// « review on louis · 12 % of 5h used », or without figures « review on louis ».
-export function reviewOn(account, usages) {
-  const used = usages.find((usage) => usage.name === account)?.five_hour;
-  return used === undefined ? `review on ${account}` : `review on ${account} · ${Math.round(used)} % of 5h used`;
-}
-
-// A finding of the review in one line: « hooks/check.sh:2 · code · why ».
+// A finding in one line: « hooks/check.sh:2 · code · why ».
 export function findingText(finding) {
   const where = finding.line ? `${finding.file}:${finding.line}` : finding.file;
   return `${where} · ${finding.kind} · ${finding.why}`;
@@ -289,9 +272,11 @@ export function addable(server) {
   return { ok: true, why: "" };
 }
 
-// What adding a package does, said before the button is pressed (decisions 652, 653, 661, 662).
-export const PACKAGE_NOTE =
-  "Before it goes into a project, kindric installs this version into its own folder without running any install script, only with packages published at least 14 days ago (90 when it names no repository or when kindric's own reading notes something), and refuses it if any package of it is known to be malicious or kindric's reading blocks it. Then a session of Claude with no tool reads the package and its packages by the same author, in parts of 250 KB, whatever their size; its other dependencies are only checked by kindric. Nothing of it runs before a « safe » verdict. Optional arguments without a value are left out.";
+// What adding does, said before the button is pressed (decisions 652, 653, 661, 662, 860, 861).
+const FOUND = "Something grave refuses it; something doubtful is shown to you, and you decide.";
+export const PLUGIN_NOTE = `Before it is added, kindric reads its files and the commands of its hooks, looking for suspicious code and text written to steer an AI. ${FOUND}`;
+export const REMOTE_NOTE = `Before it is added, kindric asks it for its tools, prompts and resources without calling any, and reads them with its entry in the registry, looking for text written to steer an AI. ${FOUND} At each start of a session kindric asks it again and holds it back if its answer changed. A server can still show kindric one answer and a session another, or change during a session.`;
+export const PACKAGE_NOTE = `Before it is added, kindric installs this version into its own folder without running any install script, only with packages published at least 14 days ago (90 when it names no repository or when kindric finds something doubtful in it), refuses it if any package of it is known to be malicious, and reads the files of all of them. ${FOUND} Nothing of it runs before that. Optional arguments without a value are left out.`;
 
 // The variables, headers or parts of the address a server asks for, one line each:
 // « NOTES_KEY · secret · required · what it is ».
@@ -315,7 +300,7 @@ export function addedAsInstalled(added) {
 // Why a server kindric added is given to no session: it answered otherwise at a start.
 export function changedText(changed) {
   const steering = changed.blocked ? ", with text written to steer an AI" : "";
-  return `answers otherwise than when it was reviewed${steering}: given to no session until it is reviewed again`;
+  return `answers otherwise than when it was added${steering}: given to no session until it is checked again`;
 }
 
 // What a server answered when kindric read it, as lines with a title each; empty kinds left out.
@@ -333,7 +318,7 @@ export function needsSignIn(error) {
   return /needs sign-in: sign in to it, then add it|refused its sign-in: sign in again/.test(`${error ?? ""}`);
 }
 
-// Adding goes on: the review runs, or the browser waits for the sign-in.
+// Adding goes on: kindric checks it, or the browser waits for the sign-in.
 export function busy(adding) {
   return adding?.stage === "running" || adding?.stage === "signing";
 }

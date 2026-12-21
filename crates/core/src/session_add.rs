@@ -1,7 +1,8 @@
 //! A session asks kindric to add a server of the registry or a plugin (decisions 695 to 700, 724,
 //! 728, 729). The `add` tool of kindric's MCP server writes the request and waits; kindric's page
-//! shows it in its own window, where the user picks where it goes and has it reviewed, then writes
-//! the outcome the tool gives back. Nothing is added without the user's click and a « safe » review.
+//! shows it in its own window, where the user picks where it goes and kindric checks it, then
+//! writes the outcome the tool gives back. Nothing is added without the user's click, and nothing
+//! kindric's checks find grave is added at all.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -57,11 +58,11 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Outcome {
-    /// Added to `place`, a project or « all sessions », once the review found it safe.
+    /// Added to `place`, a project or « all sessions », once kindric checked it.
     Added { place: String },
     /// The user refused it, or closed the window.
     Refused,
-    /// The review found something wrong: nothing was added.
+    /// kindric's checks found something grave: nothing was added.
     Flagged { summary: String },
     /// Adding it failed before any verdict.
     Failed { error: String },
@@ -104,10 +105,10 @@ pub fn tool_text(title: &str, waited: &Waited) -> Option<(String, bool)> {
     let text = match waited {
         Waited::Answered(Outcome::Added { place }) => {
             let who = if place == "all sessions" { "Every session started from now on gets it".to_string() } else { format!("Sessions started from now on in a folder of {place} get it") };
-            return Some((format!("{title} was added to {place}: kindric's review found it safe. {who}; this session started before and gets it once restarted. Tell the user."), false));
+            return Some((format!("{title} was added to {place}. {who}; this session started before and gets it once restarted. Tell the user."), false));
         },
         Waited::Answered(Outcome::Refused) => format!("The user refused to add {title} in kindric's window. Do not add it another way."),
-        Waited::Answered(Outcome::Flagged { summary }) => format!("kindric's review refused {title}, nothing was added: {summary} Do not add it another way."),
+        Waited::Answered(Outcome::Flagged { summary }) => format!("kindric's checks refused {title}, nothing was added: {summary} Do not add it another way."),
         Waited::Answered(Outcome::Failed { error }) => format!("{title} could not be added, nothing was: {error}"),
         Waited::GaveUp => format!("Nobody answered kindric's window about {title} in time: nothing was added."),
         Waited::Cancelled => return None,
@@ -122,14 +123,14 @@ mod tests {
     #[test]
     fn the_session_is_told_what_became_of_it() {
         let added = tool_text("Linear", &Waited::Answered(Outcome::Added { place: "kindric".into() })).unwrap();
-        assert_eq!(added.0, "Linear was added to kindric: kindric's review found it safe. Sessions started from now on in a folder of kindric get it; this session started before and gets it once restarted. Tell the user.");
+        assert_eq!(added.0, "Linear was added to kindric. Sessions started from now on in a folder of kindric get it; this session started before and gets it once restarted. Tell the user.");
         assert!(!added.1);
         let everywhere = tool_text("Linear", &Waited::Answered(Outcome::Added { place: "all sessions".into() })).unwrap();
         assert!(everywhere.0.contains("Every session started from now on gets it"));
         let refused = tool_text("Linear", &Waited::Answered(Outcome::Refused)).unwrap();
         assert!(refused.1 && refused.0.contains("Do not add it another way"));
         let flagged = tool_text("weather-now", &Waited::Answered(Outcome::Flagged { summary: "A tool sends files away.".into() })).unwrap();
-        assert_eq!(flagged.0, "kindric's review refused weather-now, nothing was added: A tool sends files away. Do not add it another way.");
+        assert_eq!(flagged.0, "kindric's checks refused weather-now, nothing was added: A tool sends files away. Do not add it another way.");
         assert!(tool_text("Linear", &Waited::GaveUp).unwrap().0.contains("nothing was added"));
         assert_eq!(tool_text("Linear", &Waited::Cancelled), None);
     }

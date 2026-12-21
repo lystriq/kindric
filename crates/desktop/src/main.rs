@@ -842,13 +842,13 @@ fn marketplace_catalog(shared: State<'_, Shared>) -> Result<accounts::Catalog, S
 }
 
 /// Adds the plugin `id` of the directory to the project `zone`, or to every session when it is
-/// none, once a session of `account` reviewed it and found nothing wrong; long (fetch, then a
-/// review of up to a few minutes).
+/// none, unless kindric's pattern reader finds something in it: grave, it is refused; doubtful, it
+/// is added when `accepted` is the code of these findings. A few seconds: git fetches it.
 #[tauri::command(async)]
-fn marketplace_add(shared: State<'_, Shared>, account: String, zone: Option<String>, id: String) -> Result<kindric_core::marketplace::AddResult, String> {
+fn marketplace_add(shared: State<'_, Shared>, zone: Option<String>, id: String, accepted: Option<String>) -> Result<kindric_core::marketplace::AddResult, String> {
     let _span = shared.trace.span("marketplace_add");
     let paths = accounts::paths().map_err(|error| error.to_string())?;
-    kindric_core::marketplace::add(&paths, &account, zone.as_deref(), &id).map_err(|error| error.to_string())
+    kindric_core::marketplace::add(&paths, zone.as_deref(), &id, accepted.as_deref()).map_err(|error| error.to_string())
 }
 
 /// Takes a plugin kindric added out of a project, or out of every session when `zone` is none.
@@ -884,13 +884,13 @@ fn registry_search(shared: State<'_, Shared>, query: String, cursor: Option<Stri
 }
 
 /// Adds the server `name` at `version` of the MCP Registry to the project `zone`, or to all
-/// sessions without one, once a session of
-/// `account` read what it answered and found nothing wrong; long (a minute or two).
+/// sessions without one, unless kindric finds something in it: grave, it is refused; doubtful, it
+/// is added when `accepted` is the code of these findings. A few seconds to a minute.
 #[tauri::command(async)]
-fn registry_add(shared: State<'_, Shared>, account: String, zone: Option<String>, name: String, version: String) -> Result<kindric_core::registry_add::ServerAddResult, String> {
+fn registry_add(shared: State<'_, Shared>, zone: Option<String>, name: String, version: String, accepted: Option<String>) -> Result<kindric_core::registry_add::ServerAddResult, String> {
     let _span = shared.trace.span("registry_add");
     let paths = accounts::paths().map_err(|error| error.to_string())?;
-    kindric_core::registry_add::add(&paths, &account, zone.as_deref(), &name, &version).map_err(|error| error.to_string())
+    kindric_core::registry_add::add(&paths, zone.as_deref(), &name, &version, accepted.as_deref()).map_err(|error| error.to_string())
 }
 
 /// Takes a server kindric added from the registry out of a project, or out of all sessions

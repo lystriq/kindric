@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { addedNote, facts, firstChoice, homeShort, ordered, outcomeOf, receives, reviewSteps, serverKey, whoLine } from "./addition-board.js";
+import { addedNote, checkSteps, facts, firstChoice, homeShort, ordered, outcomeOf, receives, serverKey, whoLine } from "./addition-board.js";
 
 // A request as `additions_pending` sends it: the entry is the registry's server or the directory's
 // plugin, as kindric serializes them.
@@ -82,9 +82,9 @@ test("only the places the session's account gets are offered", () => {
   assert.deepEqual(offered("joe"), [null]);
 });
 
-test("the review shows its steps, and its verdict goes back to the session", () => {
-  assert.deepEqual(reviewSteps(linear, "louis"), ["asks the server what it offers", "pattern reader", "sonnet reads it, on louis"]);
-  assert.equal(reviewSteps(design, "louis")[0], "git fetches it at its listed commit");
+test("adding shows its steps, without any AI, and its outcome goes back to the session", () => {
+  assert.deepEqual(checkSteps(linear), ["asks the server what it offers", "kindric reads its answer"]);
+  assert.equal(checkSteps(design)[0], "git fetches it at its listed commit");
   assert.deepEqual(outcomeOf({ installed: true, verdict: { summary: "" } }, "kindric"), { kind: "added", place: "kindric" });
   assert.deepEqual(outcomeOf({ installed: true, verdict: { summary: "" } }, null), { kind: "added", place: "all sessions" });
   assert.deepEqual(outcomeOf({ installed: false, verdict: { summary: "A tool sends files away." } }, "kindric"), { kind: "flagged", summary: "A tool sends files away." });

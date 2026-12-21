@@ -1,27 +1,25 @@
-//! Adding a server of the registry that runs from a package (decisions 637, 652, 653, 661): the
+//! Adding a server of the registry that runs from a package (decisions 637, 652, 661, 860): the
 //! package is installed frozen and old enough, every package of its tree is checked against the
-//! known malicious ones and through the pattern reader, Claude reads it with its packages by the
-//! same author, and only a « safe » verdict puts its command in the project. Nothing of it runs
-//! before that.
+//! known malicious ones and through the pattern reader. Nothing found puts its command in the
+//! project, something doubtful in it or in its packages by the same author asks the user first,
+//! something grave refuses it. Nothing of it runs before that.
 
-use std::fs;
 use std::io;
 
 use kindric_accounts::Paths;
 use kindric_accounts::added_servers::{self, Origin};
-use kindric_accounts::marketplace::{self, Safety, Verdict};
+use kindric_accounts::marketplace::{self, Verdict};
 use kindric_accounts::mcp_http::fingerprint;
 use kindric_accounts::scan::Finding;
 use serde_json::{Map, Value, json};
 
 use crate::away::now;
 use crate::known_malware::{self, Ecosystem};
-use crate::marketplace::{PatternFinding, run_review};
+use crate::marketplace::PatternFinding;
 use crate::package_check::{self, TreePackage};
 use crate::package_install::{self, Installed};
-use crate::package_review::{self, PackageReview};
 use crate::registry::{Kind, RegistryServer};
-use crate::registry_add::{ServerAddResult, key_in, reviews_dir};
+use crate::registry_add::{ServerAddResult, key_in};
 
 /// Every package of the tree at least this old (decision 652).
 const AGE_DAYS: u32 = 14;
@@ -102,32 +100,31 @@ fn flat(patterns: &[(String, Vec<Finding>)]) -> Vec<PatternFinding> {
     patterns.iter().flat_map(|(package, found)| found.iter().map(move |finding| PatternFinding { file: format!("{package}: {}", finding.file), ..finding.clone() })).collect()
 }
 
-/// The findings in the packages Claude reads: what makes the package wait longer, and what the
-/// review is told to look at.
+/// The findings in the packages `read`, the author's own: what makes the package wait longer, and
+/// what the user is asked about.
 fn noted(patterns: &[(String, Vec<Finding>)], read: &[&TreePackage]) -> Vec<Finding> {
     let names: Vec<String> = read.iter().map(|package| format!("{}@{}", package.name, package.version)).collect();
     patterns.iter().filter(|(package, _)| names.contains(package)).flat_map(|(package, found)| found.iter().map(move |finding| Finding { file: format!("{package}/{}", finding.file), ..finding.clone() })).collect()
 }
 
-fn result(name: String, verdict: Verdict, account: &str, review: Option<&PackageReview>, patterns: Vec<PatternFinding>, installed: bool) -> ServerAddResult {
+fn result(name: String, verdict: Verdict, patterns: Vec<PatternFinding>, installed: bool) -> ServerAddResult {
     ServerAddResult {
+        accept: if installed { None } else { verdict.accept_code() },
         verdict,
         name,
         tools: Vec::new(),
         prompts: Vec::new(),
         resources: Vec::new(),
         installed,
-        account: account.to_string(),
-        cached: review.is_some_and(|review| review.cached == review.parts),
-        cost_usd: review.and_then(|review| review.cost_usd),
         patterns,
         signed_in: false,
     }
 }
 
-/// Installs `server`'s package, checks it, has it read on `account` and puts it in the project
-/// `zone`, or in all sessions when it is none, when the verdict is « safe ».
-pub fn add(paths: &Paths, account: &str, zone: Option<&str>, server: &RegistryServer) -> io::Result<ServerAddResult> {
+/// Installs `server`'s package, checks it and puts it in the project `zone`, or in all sessions
+/// when it is none, unless something was found: grave, it is refused; doubtful, it is added only
+/// when `accepted` is the code of exactly these findings.
+pub fn add(paths: &Paths, zone: Option<&str>, server: &RegistryServer, accepted: Option<&str>) -> io::Result<ServerAddResult> {
     let launch = package_to_add(server).map_err(|why| other(format!("{} cannot be added: {why}", server.name)))?;
     let key = key_in(paths, zone, &server.name)?;
     added_servers::check(paths, zone, &key, &server.name).map_err(library)?;
@@ -139,27 +136,21 @@ pub fn add(paths: &Paths, account: &str, zone: Option<&str>, server: &RegistrySe
         let patterns = package_check::patterns_of(&tree)?;
         let known = package_check::known(&index, launch.ecosystem, &installed);
         if let Some(verdict) = package_check::refusal(&known, &patterns) {
-            return Ok(result(key, verdict, account, None, flat(&patterns), false));
+            return Ok(result(key, verdict, flat(&patterns), false));
         }
-        let read = package_review::by_the_author(launch.ecosystem, &launch.identifier, &tree)?;
-        let notes = noted(&patterns, &read);
+        let notes = noted(&patterns, &package_check::by_the_author(launch.ecosystem, &launch.identifier, &tree)?);
         if !notes.is_empty() && age < SUSPECT_AGE_DAYS {
             age = SUSPECT_AGE_DAYS;
             continue;
         }
-        let dir = reviews_dir(paths, &server.name, &server.version)?;
-        let cwd = dir.join("review-folder");
-        fs::create_dir_all(&cwd)?;
-        let review = package_review::review(&dir, account, &read, &marketplace::review_notes(&notes), now(), |input| {
-            run_review(paths, account, package_review::INSTRUCTIONS, input, &cwd)
-        })?;
-        let safe = review.verdict.verdict == Safety::Safe;
-        if safe {
+        let verdict = marketplace::verdict_on(&notes);
+        let allowed = verdict.allows(accepted);
+        if allowed {
             let packages: Vec<String> = installed.packages.iter().map(|(name, version)| format!("{name}@{version}")).collect();
-            let origin = Origin { registry: server.name.clone(), version: server.version.clone(), account: account.to_string(), reviewed_at: now(), answer: fingerprint(&packages.join("\n")), listed: String::new(), changed: None };
+            let origin = Origin { registry: server.name.clone(), version: server.version.clone(), reviewed_at: now(), answer: fingerprint(&packages.join("\n")), listed: String::new(), changed: None };
             added_servers::add(paths, zone, &key, config_of(&installed, &launch)?, origin).map_err(library)?;
         }
-        return Ok(result(key, review.verdict.clone(), account, Some(&review), flat(&patterns), safe));
+        return Ok(result(key, verdict, flat(&patterns), allowed));
     }
 }
 
@@ -225,35 +216,29 @@ mod tests {
         assert!(package_to_add(&remote).is_err());
     }
 
-    /// `KINDRIC_REVIEW_ACCOUNT=<account> cargo test -p kindric-core real_package -- --ignored --nocapture`:
+    /// `cargo test -p kindric-core real_package -- --ignored --nocapture`:
     /// adds a real PyPI server of the registry to the project `kindric` of a configuration of its
-    /// own: installed, checked and reviewed on the account, in a data folder of its own; only the
-    /// accounts are the machine's, through a link (made here on Unix only).
-    #[cfg(unix)]
+    /// own, with a data folder of its own: installed and checked.
     #[test]
-    #[ignore = "installs a real package, fetches the list of malicious packages and runs a review on a real account"]
-    fn real_package_is_installed_checked_reviewed_and_added() {
-        let account = std::env::var("KINDRIC_REVIEW_ACCOUNT").expect("KINDRIC_REVIEW_ACCOUNT names the account the review runs on");
+    #[ignore = "installs a real package and fetches the list of malicious packages"]
+    fn real_package_is_installed_checked_and_added() {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap();
-        let data = std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), std::path::PathBuf::from);
         let root = std::env::temp_dir().join(format!("kindric-package-real-{}", std::process::id()));
-        fs::create_dir_all(root.join("data")).unwrap();
-        std::os::unix::fs::symlink(data.join("kindric-accounts"), root.join("data").join("kindric-accounts")).unwrap();
         let paths = Paths::from_roots(root.join("config"), root.join("data"), home);
-        fs::create_dir_all(&paths.config_dir).unwrap();
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
         let started = std::time::Instant::now();
-        let result = crate::registry_add::add(&paths, &account, Some("kindric"), "io.github.Oncorporation/filesystem-server", "0.1.4").unwrap();
+        let result = crate::registry_add::add(&paths, Some("kindric"), "io.github.Oncorporation/filesystem-server", "0.1.4", None).unwrap();
         println!("{:?}\n{}", started.elapsed(), serde_json::to_string_pretty(&result).unwrap());
         if result.installed {
             let (servers, warnings) = kindric_accounts::projects::zone_servers(&paths, "kindric");
             println!("{}", serde_json::to_string_pretty(&servers[&result.name]).unwrap());
             assert!(warnings.is_empty(), "{warnings:?}");
         }
-        fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn only_findings_in_what_claude_reads_make_the_package_wait() {
+    fn only_findings_in_the_author_s_packages_make_the_package_wait() {
         let finding = |file: &str| Finding { file: file.into(), rule: "network".into(), severity: kindric_accounts::scan::Severity::Medium, snippet: String::new() };
         let patterns = vec![("weather-mcp@2.0.0".to_string(), vec![finding("main.js")]), ("lodash@4.0.0".to_string(), vec![finding("x.js")])];
         let asked = TreePackage { name: "weather-mcp".into(), version: "2.0.0".into(), files: Vec::new() };

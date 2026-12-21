@@ -554,7 +554,7 @@ The groups live in `~/.config/kindric-accounts/groups.json`. `default` is Claude
 
 The page of the groups of kindric-desktop (`F5`) changes them with these same rules, and can undo a change while the groups have not changed since.
 
-Its marketplace adds a plugin of Claude Code's directory to a project as a folder of `projects/<zone>/plugins/`, or to every session as a folder of `global/plugins/`, holding `.kindric-marketplace.json` (the plugin, its commit, the account that reviewed it). It does so only after a session of Claude without any tool read the plugin and found nothing wrong; a folder without that file is never replaced nor removed.
+Its marketplace adds a plugin of Claude Code's directory to a project as a folder of `projects/<zone>/plugins/`, or to every session as a folder of `global/plugins/`, holding `.kindric-marketplace.json` (the plugin, its commit, when it was added). It does so only once its pattern reader found nothing in the plugin, or you accepted what it found doubtful; a folder without that file is never replaced nor removed.
 
 ### Folders of groups before 4.0.0
 

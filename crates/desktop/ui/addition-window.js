@@ -1,10 +1,10 @@
 // kindric's window « a session wants to add » (decisions 700, 722, 726, 729): a session called the
-// `add` tool of kindric's MCP server. The user picks where it goes and has it reviewed, as in the
+// `add` tool of kindric's MCP server. The user picks where it goes and kindric checks it, as in the
 // marketplace, or refuses; the session waits for what became of it. One request at a time, the
 // oldest first.
 
-import { addedNote, facts, firstChoice, ordered, outcomeOf, receives, reviewSteps, whoLine } from "./addition-board.js";
-import { addedAsInstalled, choiceNote, findingText, matchingChoices, needsSignIn, patternLines, placeName, projectChoices, reviewAccounts, reviewOn } from "./marketplace-board.js";
+import { addedNote, checkSteps, facts, firstChoice, ordered, outcomeOf, receives, whoLine } from "./addition-board.js";
+import { addedAsInstalled, choiceNote, findingText, matchingChoices, needsSignIn, placeName, projectChoices, toAccept } from "./marketplace-board.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -27,13 +27,13 @@ function button(text, key, main) {
 }
 
 export class AdditionWindow {
-  // `context()`: the names of the accounts and the sessions of the window.
+  // `context()`: the sessions of the window.
   constructor(dialog, { context }) {
     this.dialog = dialog;
     this.context = context;
-    // The request shown: its places, the one picked, the search, the account of the review, and
-    // how far it went (« choose », « running », « signin » and « signing » for a server that wants
-    // an account, « done »).
+    // The request shown: its places, the one picked, the search, and how far it went
+    // (« choose », « running », « signin » and « signing » for a server that wants an account,
+    // « doubtful » when the user decides on what was found, « done »).
     this.current = null;
     // Requests already answered whose files are not gone yet: not shown again.
     this.answered = new Set();
@@ -55,14 +55,11 @@ export class AdditionWindow {
   async open(request) {
     this.opening = true;
     try {
-      const names = this.context().accounts;
-      const [projects, groups, installed, added, usages, accounts] = await Promise.all([
+      const [projects, groups, installed, added] = await Promise.all([
         invoke("projects_overview").catch(() => []),
         invoke("groups_overview").catch(() => []),
         invoke("marketplace_installed").catch(() => []),
         invoke("registry_added").catch(() => []),
-        invoke("account_usage", { accounts: names }).catch(() => []),
-        invoke("account_agents", { names }).catch(() => names.map((name) => ({ name, agent: "claude-code" }))),
       ]);
       const server = request.kind === "server";
       const slug = server ? request.entry.name : request.entry.slug;
@@ -72,7 +69,7 @@ export class AdditionWindow {
         choices.filter((choice) => !choice.holds && (choice.global || choice.folders.length) && receives(choice, request.account, closed)),
         request.cwd,
       );
-      this.current = { request, choices: open, held: choices.filter((choice) => choice.holds), picked: firstChoice(open, request.cwd), query: "", account: reviewAccounts(accounts, usages, closed).pick, usages, stage: "choose" };
+      this.current = { request, choices: open, held: choices.filter((choice) => choice.holds), picked: firstChoice(open, request.cwd), query: "", stage: "choose" };
       this.openedAt = Date.now();
       this.render();
       if (!this.dialog.open) this.dialog.showModal();
@@ -102,6 +99,7 @@ export class AdditionWindow {
     if (stage === "running") box.append(...this.running());
     if (stage === "signin") box.append(...this.offerSignIn());
     if (stage === "signing") box.append(...this.signing());
+    if (stage === "doubtful") box.append(...this.doubtful());
     if (stage === "done") box.append(...this.done());
     this.dialog.classList.toggle("add-wide", stage === "choose");
     this.dialog.replaceChildren(box);
@@ -110,7 +108,7 @@ export class AdditionWindow {
 
   // C: what it is on the left, where it goes on the right.
   choosing() {
-    const { request, picked, account, usages, held } = this.current;
+    const { request, picked, held } = this.current;
     const what = element("div", "add-col");
     what.append(element("p", "add-label", "what"));
     const list = element("dl", "add-facts");
@@ -155,31 +153,48 @@ export class AdditionWindow {
     where.append(places, search);
     const columns = element("div", "add-cols");
     columns.append(what, where);
-    const review = element("p", "add-review", account ? `Before adding, kindric has it reviewed: ${reviewOn(account, usages)}.` : "No Claude Code account outside a closed group can review it: nothing can be added.");
+    const note = element("p", "add-review", "kindric checks it first: something grave refuses it, something doubtful is shown to you before it is added.");
     const actions = element("div", "add-actions");
     const refuse = button("refuse", "esc");
     refuse.addEventListener("click", () => this.refuse());
-    const go = button("review and add", "enter", true);
+    const go = button("add", "enter", true);
     go.classList.add("add-focus");
-    go.disabled = !picked || !account;
-    go.addEventListener("click", () => this.review());
+    go.disabled = !picked;
+    go.addEventListener("click", () => this.add());
     actions.append(element("span", "add-hint", "↑ ↓ pick · / search"), refuse, go);
-    return [element("h2", "add-title", `Add ${request.title}?`), columns, review, actions];
+    return [element("h2", "add-title", `Add ${request.title}?`), columns, note, actions];
   }
 
-  // D: the review runs; closing the window refuses it for the session.
+  // D: kindric checks it; closing the window refuses it for the session.
   running() {
-    const { request, picked, account } = this.current;
+    const { request, picked } = this.current;
     const steps = element("ul", "add-steps");
-    for (const step of reviewSteps(request, account)) steps.append(element("li", "", step));
+    for (const step of checkSteps(request)) steps.append(element("li", "", step));
     const progress = element("div", "add-progress");
     progress.append(element("i"));
     const actions = element("div", "add-actions");
     const cancel = button("cancel", "esc");
     cancel.classList.add("add-focus");
     cancel.addEventListener("click", () => this.cancelRunning());
-    actions.append(element("span", "add-hint", "the session waits for the verdict · a minute or two"), cancel);
+    actions.append(element("span", "add-hint", "the session waits · up to a minute"), cancel);
     return [element("h2", "add-title", `Adding ${request.title} to ${placeName(picked.zone)}`), steps, progress, actions];
+  }
+
+  // Something doubtful was found and nothing is added yet: the user reads it and decides.
+  doubtful() {
+    const { request, picked, result } = this.current;
+    const box = element("div", "add-result add-doubt");
+    box.append(element("strong", "", "doubtful"), element("span", "", result.verdict.summary));
+    const findings = element("div", "add-findings");
+    for (const finding of result.verdict.findings) findings.append(element("p", "add-finding", findingText(finding)));
+    const actions = element("div", "add-actions");
+    const cancel = button("cancel", "esc");
+    cancel.addEventListener("click", () => this.refuse());
+    const go = button("add anyway", "enter", true);
+    go.classList.add("add-focus");
+    go.addEventListener("click", () => this.add(result.accept));
+    actions.append(element("span", "add-hint", "not added yet · the session waits"), cancel, go);
+    return [element("h2", "add-title", `Add ${request.title} to ${placeName(picked.zone)} anyway?`), box, findings, actions];
   }
 
   // E or F: what became of it.
@@ -189,15 +204,16 @@ export class AdditionWindow {
     if (outcome.kind === "added") {
       blocks.push(element("h2", "add-title", `${request.title} is in ${placeName(picked.zone)}`));
       const box = element("div", "add-result add-good");
-      box.append(element("strong", "", "safe"), element("span", "", addedNote(request, picked.zone, result?.signedIn)));
+      box.append(element("strong", "", "added"), element("span", "", addedNote(request, picked.zone, result?.signedIn)));
       blocks.push(box, element("p", "add-review", `This session started before: it gets ${request.title} once restarted.`));
     } else {
       blocks.push(element("h2", "add-title", `${request.title} was not added`));
       const box = element("div", "add-result add-bad");
-      box.append(element("strong", "", outcome.kind === "flagged" ? "unsafe" : "failed"), element("span", "", outcome.summary ?? error));
+      box.append(element("strong", "", outcome.kind === "flagged" ? "refused" : "failed"), element("span", "", outcome.summary ?? error));
       blocks.push(box);
-      for (const finding of result?.verdict?.findings ?? []) blocks.push(element("p", "add-finding", findingText(finding)));
-      for (const line of patternLines(result?.patterns)) blocks.push(element("p", "add-finding", `pattern reader: ${line.text}`));
+      const findings = element("div", "add-findings");
+      for (const finding of result?.verdict?.findings ?? []) findings.append(element("p", "add-finding", findingText(finding)));
+      if (findings.children.length) blocks.push(findings);
     }
     if (told) blocks.push(element("p", "add-finding", told));
     const actions = element("div", "add-actions");
@@ -226,19 +242,21 @@ export class AdditionWindow {
     this.close();
   }
 
-  async review() {
+  // `accepted`: the code of the findings the user accepted, null the first time.
+  async add(accepted = null) {
     const current = this.current;
-    if (!current.picked || !current.account) return;
+    if (!current.picked) return;
     current.stage = "running";
     current.error = null;
+    current.result = null;
     this.render();
-    const { request, picked, account } = current;
+    const { request, picked } = current;
     const zone = picked.zone;
     try {
       current.result =
         request.kind === "server"
-          ? await invoke("registry_add", { account, zone, name: request.entry.name, version: request.entry.version })
-          : await invoke("marketplace_add", { account, zone, id: request.entry.id });
+          ? await invoke("registry_add", { zone, name: request.entry.name, version: request.entry.version, accepted })
+          : await invoke("marketplace_add", { zone, id: request.entry.id, accepted });
       current.outcome = outcomeOf(current.result, zone);
     } catch (error) {
       current.error = `${error}`;
@@ -254,17 +272,23 @@ export class AdditionWindow {
       if (this.current === current) this.render();
       return;
     }
+    if (toAccept(current.result)) {
+      current.stage = "doubtful";
+      this.openedAt = Date.now();
+      if (this.current === current) this.render();
+      return;
+    }
     current.told = await this.tell(current.outcome);
     current.stage = "done";
     if (this.current === current) this.render();
   }
 
-  // The server wants an account: kindric signs in to it in the browser, then reviews it again.
+  // The server wants an account: kindric signs in to it in the browser, then checks it.
   offerSignIn() {
     const { request, error } = this.current;
     const box = element("div", "add-result add-bad");
     box.append(element("strong", "", "account"), element("span", "", error));
-    const note = element("p", "add-review", `kindric opens its sign-in page in your browser and keeps the sign-in in the keychain of the system, then reads ${request.title} again and has it reviewed. Only Claude Code sessions get it: Codex and OpenCode do not, for now.`);
+    const note = element("p", "add-review", `kindric opens its sign-in page in your browser and keeps the sign-in in the keychain of the system, then checks ${request.title}. Only Claude Code sessions get it: Codex and OpenCode do not, for now.`);
     const actions = element("div", "add-actions");
     const later = button("not now", "esc");
     later.addEventListener("click", () => this.giveUp());
@@ -304,7 +328,7 @@ export class AdditionWindow {
       return;
     }
     if (current.cancelled) return;
-    await this.review();
+    await this.add();
   }
 
   // No sign-in: the session hears why it was not added.
@@ -313,8 +337,8 @@ export class AdditionWindow {
     this.close();
   }
 
-  // The user closed the window during the review: the session hears « refused » now, and what the
-  // review adds meanwhile is taken out again.
+  // The user closed the window while kindric checks it: the session hears « refused » now, and what
+  // is added meanwhile is taken out again.
   async cancelRunning() {
     const current = this.current;
     current.cancelled = true;
@@ -342,7 +366,7 @@ export class AdditionWindow {
       if (typing && current.query) {
         current.query = "";
         this.render();
-      } else if (current.stage === "choose") this.refuse();
+      } else if (current.stage === "choose" || current.stage === "doubtful") this.refuse();
       else if (current.stage === "running" || current.stage === "signing") this.cancelRunning();
       else if (current.stage === "signin") this.giveUp();
       else this.close();
@@ -350,7 +374,9 @@ export class AdditionWindow {
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      if (current.stage === "choose" && Date.now() - this.openedAt >= ENTER_AFTER_MS) this.review();
+      const settled = Date.now() - this.openedAt >= ENTER_AFTER_MS;
+      if (current.stage === "choose" && settled) this.add();
+      else if (current.stage === "doubtful" && settled) this.add(current.result.accept);
       else if (current.stage === "signin") this.signIn();
       else if (current.stage === "done") this.close();
       return;

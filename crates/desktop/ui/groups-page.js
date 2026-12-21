@@ -78,7 +78,7 @@ export class GroupsPage {
     this.projectsView = dialog.querySelector(".groups-projects");
     this.groupsView = dialog.querySelector(".groups-groups");
     this.marketView = dialog.querySelector(".groups-market");
-    this.market = new MarketplaceView(this.marketView, { context: () => ({ accounts: this.accounts, sessions: this.allSessions }) });
+    this.market = new MarketplaceView(this.marketView, { context: () => ({ sessions: this.allSessions }) });
     this.groupColumns = dialog.querySelector(".groups-group-columns");
     this.columns = this.projectsView.querySelector(".groups-columns");
     this.legend = dialog.querySelector(".groups-legend");
