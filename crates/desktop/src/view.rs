@@ -176,7 +176,7 @@ fn order(sessions: &mut [SessionRow]) {
 pub fn assign(view: &mut ListView, tabs: &Tabs, prefs: &Prefs) {
     for row in &mut view.sessions {
         row.tab = tabs.owner_tab(Path::new(&row.directory));
-        let kept = prefs.get(&row.info.session_id);
+        let kept = row.short_id.as_ref().and_then(|short_id| prefs.get(short_id));
         row.given = kept.and_then(|kept| kept.label.clone());
         row.hidden = kept.is_some_and(|kept| kept.hidden);
         row.label = short_title(row.given.as_deref(), &row.title);
@@ -818,10 +818,10 @@ mod tests {
 
     #[test]
     fn a_given_short_name_is_shown_and_found() {
-        let sessions = vec![session("louis", "Router CEO et flux de données Overview", false), session("louis", "api", false)];
+        let sessions = vec![session("louis", "Router CEO et flux de données Overview", false), in_state("louis", "api", SessionState::Waiting)];
         let mut view = refresh(&ListView::default(), sessions, None);
         let mut prefs = Prefs::new();
-        crate::prefs::set_label(&mut prefs, "louis-api", "backend");
+        crate::prefs::set_label(&mut prefs, "api", "backend");
         let tabs = Tabs::default();
         assign(&mut view, &tabs, &prefs);
         let label_of = |title: &str| view.sessions.iter().find(|row| row.title == title).map(|row| row.label.clone());
@@ -858,7 +858,7 @@ mod tests {
         ];
         let mut view = refresh(&ListView::default(), sessions, None);
         let mut prefs = Prefs::new();
-        crate::prefs::set_hidden(&mut prefs, "louis-old", true);
+        crate::prefs::set_hidden(&mut prefs, "old", true);
         let tabs = Tabs::default();
         assign(&mut view, &tabs, &prefs);
         assert_eq!(titles(&view.sessions), ["asleep", "other", "old"]);
@@ -866,6 +866,21 @@ mod tests {
         assert_eq!(titles(&filter(&view, tabs.active_tab(), "old")), ["old"]);
         let home = Path::new("/home/u");
         assert!(!known_directories(&[], &view, home).contains(&tilde(Path::new("/home/u/old-work"), home)));
+    }
+
+    /// A `/clear` changes the session id, and Claude Code gives the first one back once the
+    /// session has no process.
+    #[test]
+    fn a_session_hidden_or_named_after_a_clear_stays_so_under_its_first_id() {
+        let with_id = |session_id: &str| SessionInfo { session_id: session_id.into(), ..in_state("louis", "a", SessionState::Paused) };
+        let mut prefs = Prefs::new();
+        crate::prefs::set_hidden(&mut prefs, "a", true);
+        crate::prefs::set_label(&mut prefs, "a", "backend");
+        for session_id in ["cleared", "first"] {
+            let mut view = refresh(&ListView::default(), vec![with_id(session_id)], None);
+            assign(&mut view, &Tabs::default(), &prefs);
+            assert_eq!((view.sessions[0].hidden, view.sessions[0].label.as_str()), (true, "backend"), "{session_id}");
+        }
     }
 
     #[test]
@@ -879,8 +894,8 @@ mod tests {
         ];
         let mut view = refresh(&ListView::default(), sessions, None);
         let mut prefs = Prefs::new();
-        crate::prefs::set_hidden(&mut prefs, "louis-hidden-recent", true);
-        crate::prefs::set_hidden(&mut prefs, "louis-hidden-old", true);
+        crate::prefs::set_hidden(&mut prefs, "hidden-recent", true);
+        crate::prefs::set_hidden(&mut prefs, "hidden-old", true);
         let tabs = Tabs::default();
         assign(&mut view, &tabs, &prefs);
         let active = HashMap::from([("old", 100), ("recent", 300), ("hidden-recent", 400), ("hidden-old", 50)]);

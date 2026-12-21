@@ -1233,8 +1233,8 @@ fn update_prefs(app: &AppHandle, shared: &Shared, change: impl FnOnce(&mut Prefs
 #[tauri::command]
 fn rename_session(app: AppHandle, shared: State<'_, Shared>, account: String, short_id: String, name: String) -> Result<(), String> {
     let _span = shared.trace.span("rename_session");
-    let session_id = session_id_of(&shared, &account, &short_id)?;
-    update_prefs(&app, &shared, |prefs| prefs::set_label(prefs, &session_id, &name))
+    session_id_of(&shared, &account, &short_id)?;
+    update_prefs(&app, &shared, |prefs| prefs::set_label(prefs, &short_id, &name))
 }
 
 /// Stops the session (its conversation is kept) and hides it from the bar; its panes empty. What it
@@ -1264,7 +1264,7 @@ async fn hide_session(app: AppHandle, shared: State<'_, Shared>, account: String
             return Err(format!("cannot stop {short_id}: {reason}"));
         }
     }
-    update_prefs(&app, &shared, |prefs| prefs::set_hidden(prefs, &session_id, true))?;
+    update_prefs(&app, &shared, |prefs| prefs::set_hidden(prefs, &short_id, true))?;
     overview::settle_session(&overview_root()?, &session_id).map_err(|error| format!("cannot remove the requests of {short_id}: {error}"))?;
     let mut workspace = shared.workspace();
     let key = SessionKey { account, short_id };
@@ -1356,8 +1356,8 @@ fn messages(shared: State<'_, Shared>, session_id: String) -> Result<Vec<Message
 #[tauri::command]
 fn show_session(app: AppHandle, shared: State<'_, Shared>, account: String, short_id: String) -> Result<(), String> {
     let _span = shared.trace.span("show_session");
-    let session_id = session_id_of(&shared, &account, &short_id)?;
-    update_prefs(&app, &shared, |prefs| prefs::set_hidden(prefs, &session_id, false))
+    session_id_of(&shared, &account, &short_id)?;
+    update_prefs(&app, &shared, |prefs| prefs::set_hidden(prefs, &short_id, false))
 }
 
 /// A tab for the folder typed in the page, kept in `projects.json`.
@@ -2821,6 +2821,23 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Moves what older versions kept by session id under the short ids, and saves it.
+fn move_prefs(prefs: &mut Prefs, file: &Result<PathBuf, String>) -> Result<(), String> {
+    let Ok(path) = file else { return Ok(()) };
+    if prefs.is_empty() {
+        return Ok(());
+    }
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    let (names, _) = accounts::registered(&paths).map_err(|error| error.to_string())?;
+    let implicit = accounts::is_implicit(&paths, accounts::DEFAULT_ACCOUNT).map_err(|error| error.to_string())?;
+    let default = implicit.then(|| accounts::DEFAULT_ACCOUNT.to_string());
+    let dirs: Vec<PathBuf> = names.iter().chain(&default).map(|name| accounts::dir_of(&paths, name, implicit)).collect();
+    if prefs::move_to_short_ids(prefs, &dirs) {
+        store::save(path, prefs).map_err(|error| format!("cannot save {}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(action) = signal::parse(&args) {
@@ -2835,7 +2852,10 @@ fn main() -> ExitCode {
     startup_errors.extend(accounts::check_launcher_version().err().map(|error| error.to_string()));
     drop(asked);
     let (projects, projects_file) = load_file::<Vec<Project>>("projects.json", &mut startup_errors);
-    let (prefs, prefs_file) = load_file::<Prefs>("sessions.json", &mut startup_errors);
+    let (mut prefs, prefs_file) = load_file::<Prefs>("sessions.json", &mut startup_errors);
+    let moving = timings.span("sessions.json to short ids");
+    startup_errors.extend(move_prefs(&mut prefs, &prefs_file).err());
+    drop(moving);
     let (saved, workspace_file) = load_file::<Saved>("workspace.json", &mut startup_errors);
     let (chosen, settings_file) = load_file::<Settings>("settings.json", &mut startup_errors);
     let ui_watch = mailbox::data_dir().map_err(|error| format!("{} is not followed: {error}", ui_file::FILE)).and_then(|directory| ui_file::watch(&directory));

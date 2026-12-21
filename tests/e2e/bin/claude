@@ -32,6 +32,10 @@ and writes the files kindric reads, in the shapes Claude Code 2.1.323 gives, wit
     claude retire ID                      not a command of Claude Code: what its daemon does to a
                                           session idle for an hour (2.1.353): the process ends,
                                           `agents --all` lists it "done", not "stopped"
+    claude clear ID                       not a command of Claude Code: what `/clear` does in a session
+                                          (2.1.353): it goes on under a new session id, noted as
+                                          resumeSessionId in its job file; once its process ends,
+                                          `agents --all` lists it under the first id again
     claude mcp add [-s user] NAME -- CMD  the server in the account's .claude.json (~/.claude.json without one)
 
 Options kindric-accounts adds (--settings, --mcp-config=…, --append-system-prompt-file …) are
@@ -417,7 +421,8 @@ def agents(args):
         if session.get("name"):
             entry["name"] = session["name"]
         if running:
-            entry.update(pid=session["pid"], status=session["status"], state=session["state"])
+            entry.update(pid=session["pid"], status=session["status"], state=session["state"],
+                         sessionId=session.get("cleared") or session["sessionId"])
         else:
             entry["state"] = "done" if session.get("retired") else "stopped"
         listed.append(entry)
@@ -545,8 +550,23 @@ def stop(wanted, remove, retire=False):
         print(f"retired {session['id']}")
         return 0
     if not remove:
-        write_job(session, {"state": "stopped", "detail": "Stopped", "tempo": "idle"})
+        ids = {"sessionId": session["sessionId"], "resumeSessionId": session.get("cleared") or session["sessionId"]}
+        write_job(session, {"state": "stopped", "detail": "Stopped", "tempo": "idle", **ids})
     print(f"{'removed' if remove else 'stopped'} {session['id']}")
+    return 0
+
+
+def clear(wanted):
+    with registry() as sessions:
+        session = find(sessions, wanted)
+        if session is None:
+            print(f"No job matching {wanted}", file=sys.stderr)
+            return 1
+        session["cleared"] = str(uuid.uuid4())
+    state = os.path.join(config_dir(), "jobs", session["id"], "state.json")
+    with open(state) as source:
+        job = json.load(source)
+    write_json(state, {**job, "resumeSessionId": session["cleared"]})
     return 0
 
 
@@ -703,6 +723,8 @@ def main(argv):
         return stop(words[1], remove=words[0] == "rm")
     if words[:1] == ["retire"] and len(words) > 1:
         return stop(words[1], remove=False, retire=True)
+    if words[:1] == ["clear"] and len(words) > 1:
+        return clear(words[1])
     if "--bg" in argv:
         if not trusted(os.getcwd()):
             print(f"Workspace not trusted. Run `claude` in {os.getcwd()} once and accept the trust prompt, then retry.", file=sys.stderr)
