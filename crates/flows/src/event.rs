@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use serde::{Deserialize, Serialize};
 
@@ -216,9 +216,13 @@ pub fn values(
     values
 }
 
-/// The open pull requests of the repository in `folder`, asked of `gh`. Err: why not, in a
+/// The open pull requests of the repository in `folder`, asked of `gh`, which `run` runs. Err: why not, in a
 /// sentence the user can act on.
-pub fn open_pull_requests(gh: &str, folder: &Path) -> Result<Vec<PullRequest>, String> {
+pub fn open_pull_requests(
+    gh: &str,
+    folder: &Path,
+    run: impl Fn(&mut Command) -> io::Result<Output>,
+) -> Result<Vec<PullRequest>, String> {
     let mut command = Command::new(gh);
     command
         .args([
@@ -234,7 +238,7 @@ pub fn open_pull_requests(gh: &str, folder: &Path) -> Result<Vec<PullRequest>, S
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1");
     hide_console(&mut command);
-    let output = command.output().map_err(|error| match error.kind() {
+    let output = run(&mut command).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound if !folder.is_dir() => {
             format!(
                 "{} does not exist: no pull request can be asked for there.",
@@ -355,10 +359,10 @@ mod tests {
     #[test]
     fn gh_says_what_to_do_when_it_cannot_run() {
         let here = std::env::temp_dir();
-        let missing = open_pull_requests("kindric-no-such-gh", &here).unwrap_err();
+        let missing = open_pull_requests("kindric-no-such-gh", &here, Command::output).unwrap_err();
         assert!(missing.contains("gh auth login"), "{missing}");
         let gone = here.join("kindric-no-such-project");
-        let nowhere = open_pull_requests("kindric-no-such-gh", &gone).unwrap_err();
+        let nowhere = open_pull_requests("kindric-no-such-gh", &gone, Command::output).unwrap_err();
         assert!(nowhere.contains("does not exist"), "{nowhere}");
     }
 

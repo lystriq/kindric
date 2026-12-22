@@ -17,7 +17,7 @@ use jiff::tz::TimeZone;
 use kindric_accounts::agent::{self as account_agent, Agent as AccountAgent};
 use kindric_accounts::secrets::{SystemVault, Vault};
 use kindric_accounts::usage::{self, Usage};
-use kindric_accounts::{Paths, launch, registry};
+use kindric_accounts::{Paths, bounded, launch, registry};
 use kindric_core::accounts::{SessionInfo, SessionState};
 use kindric_core::refresher::{self, Update};
 use kindric_core::worktrees::{self, StartAt};
@@ -39,6 +39,9 @@ const PASS: Duration = Duration::from_secs(20);
 
 /// GitHub's command, asked for the pull requests of the projects that workflows listen to.
 const GH_PROGRAM: &str = "gh";
+
+/// How long GitHub may take to answer: the other workflows wait meanwhile.
+const GH_LIMIT: Duration = Duration::from_secs(60);
 
 /// The program that starts an agent with an account.
 const ACCOUNTS_PROGRAM: &str = "kindric-accounts";
@@ -368,7 +371,7 @@ impl World for System {
     }
 
     fn open_pull_requests(&self, folder: &Path) -> Result<Vec<PullRequest>, String> {
-        event::open_pull_requests(GH_PROGRAM, folder)
+        event::open_pull_requests(GH_PROGRAM, folder, |gh| bounded::output(gh, GH_LIMIT))
     }
 
     fn tell(&self, told: &Told) -> Result<(), String> {

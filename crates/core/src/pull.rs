@@ -6,8 +6,10 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
+use std::time::Duration;
 
+use kindric_accounts::bounded;
 use kindric_accounts::console::hide_console;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -194,13 +196,16 @@ enum Refusal {
 
 type Gh<'a> = dyn Fn(&[&str]) -> io::Result<Output> + 'a;
 
+/// How long GitHub may take to answer.
+const GH_LIMIT: Duration = Duration::from_secs(60);
+
 fn gh(folder: &Path, args: &[&str]) -> io::Result<Output> {
     let mut command = Command::new("gh");
-    command.args(args).current_dir(folder).stdin(Stdio::null());
+    command.args(args).current_dir(folder);
     // Never a question nobody would see, and nothing but the answer in the output.
     command.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").env("NO_COLOR", "1").env_remove("GH_FORCE_TTY");
     hide_console(&mut command);
-    command.output()
+    bounded::output(&mut command, GH_LIMIT)
 }
 
 fn asked(gh: &Gh, args: &[&str]) -> Result<Output, Refusal> {
