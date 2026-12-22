@@ -20,6 +20,7 @@ mod prefs;
 mod projects;
 mod purge;
 mod recap;
+mod saver;
 mod settings;
 mod signal;
 mod statistics;
@@ -58,6 +59,7 @@ use crate::messages::MessageRow;
 use crate::pane::Pane;
 use crate::prefs::Prefs;
 use crate::projects::Project;
+use crate::saver::Saver;
 use crate::settings::Settings;
 use crate::tabs::{Saved, Tabs};
 use crate::terminals::Terminals;
@@ -85,10 +87,9 @@ struct Shared {
     /// The short names given to sessions, kept like the projects.
     prefs: Mutex<Prefs>,
     prefs_file: Result<PathBuf, String>,
-    /// The active tab and each tab's session, kept for the next launch like the projects;
-    /// `saved` is what the file holds now.
-    workspace_file: Result<PathBuf, String>,
-    saved: Mutex<Saved>,
+    /// Keeps the active tab and each tab's session in `workspace.json` for the next launch; none
+    /// when that file did not load.
+    workspace_saver: Option<Saver<Saved>>,
     /// The theme chosen, kept like the projects.
     settings: Mutex<Settings>,
     settings_file: Result<PathBuf, String>,
@@ -1089,21 +1090,17 @@ fn detach(workspace: &mut Workspace, pane: PaneId) {
     }
 }
 
-/// Writes `workspace.json` when the active tab or a tab's session changed. A failed write is
-/// tried again at the next change.
+/// Has `workspace.json` written when the active tab or a tab's session changed, without waiting
+/// for the disk.
 fn remember(shared: &Shared, tabs: &Tabs) {
-    let Ok(path) = &shared.workspace_file else {
-        return;
-    };
-    let next = tabs.saved();
-    let mut saved = shared.saved.lock().unwrap_or_else(PoisonError::into_inner);
-    if *saved == next {
-        return;
+    if let Some(saver) = &shared.workspace_saver {
+        saver.save(tabs.saved());
     }
-    match store::save(path, &next) {
-        Ok(()) => *saved = next,
-        Err(error) => shared.trace.record(&format!("cannot save {}: {error}", path.display()), Duration::ZERO),
-    }
+}
+
+/// Writes `workspace.json` at `path`. A failed write is tried again at the next change.
+fn write_workspace(path: &Path, saved: &Saved) -> bool {
+    store::save(path, saved).map_err(|error| eprintln!("kindric-desktop: cannot save {}: {error}", path.display())).is_ok()
 }
 
 /// Ends every command that may move the focus: the session now looked at loses its
@@ -1112,16 +1109,24 @@ fn respond(app: &AppHandle, shared: &Shared, workspace: MutexGuard<'_, Workspace
     let tabs = workspace.tabs.clone();
     drop(workspace);
     remember(shared, &tabs);
-    if let Some(key) = tabs.watched() {
-        let changed = {
-            let mut view = shared.view.lock().unwrap_or_else(PoisonError::into_inner);
-            view::seen(&mut view, key).then(|| view.clone())
-        };
-        if let Some(view) = changed {
-            let _ = post_sessions(app, &view);
-        }
+    if let Some(key) = tabs.watched().cloned() {
+        let app = app.clone();
+        // Off the window's thread: `publish` holds the list while it reads files of every session.
+        std::thread::spawn(move || mark_seen(&app, &key));
     }
     tabs
+}
+
+/// The session `key` is looked at: the page gets the list again if that changed it.
+fn mark_seen(app: &AppHandle, key: &SessionKey) {
+    let changed = {
+        let shared = app.state::<Shared>();
+        let mut view = shared.view.lock().unwrap_or_else(PoisonError::into_inner);
+        view::seen(&mut view, key).then(|| view.clone())
+    };
+    if let Some(view) = changed {
+        let _ = post_sessions(app, &view);
+    }
 }
 
 /// `pointer` is where the mouse is, from the top left corner of the active pane, if known: the new
@@ -2740,6 +2745,9 @@ fn open_page(url: String) -> Result<(), String> {
     open_link(&url).map_err(|error| error.to_string())
 }
 
+/// How long the window waits, as it closes, for `workspace.json` to be written.
+const LAST_WRITE: Duration = Duration::from_secs(5);
+
 /// Leaves no `claude attach`, no Claude Code in the helper window and no shell behind when the window closes.
 fn detach_on_exit(app: &AppHandle, event: RunEvent) {
     if let RunEvent::Exit = event {
@@ -2747,6 +2755,11 @@ fn detach_on_exit(app: &AppHandle, event: RunEvent) {
         shared.workspace().attached.clear();
         shared.helper().running = None;
         shared.terminals().close_all();
+        if let Some(saver) = &shared.workspace_saver
+            && !saver.finish(LAST_WRITE)
+        {
+            eprintln!("kindric-desktop: the disk did not answer within {} s: the last tab shown may not come back", LAST_WRITE.as_secs());
+        }
     }
 }
 
@@ -2882,8 +2895,7 @@ fn main() -> ExitCode {
         projects_file,
         prefs: Mutex::new(prefs),
         prefs_file,
-        workspace_file,
-        saved: Mutex::new(saved),
+        workspace_saver: workspace_file.ok().map(|path| Saver::new(saved, move |saved| write_workspace(&path, saved))),
         settings: Mutex::new(chosen),
         settings_file,
         trace: timings,
