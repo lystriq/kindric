@@ -9,7 +9,10 @@
 //! (decision 356, case of 2026-11-18). A `kindric ask` has no hook: it goes once unanswered for
 //! `ASK_LIFETIME_SECONDS`, or with every other request of its session when the user hides it.
 //!
-//! The images of a `kindric ask` are copied next to it, as `<request id>.<number>.<extension>`: the
+//! A `kindric show` asks nothing: images a session wants the user to see (decision 878). It stays
+//! until the user has seen it, for `SHOW_LIFETIME_SECONDS` at most; a session has one at a time.
+//!
+//! The images of a `kindric ask` or a `kindric show` are copied next to it, as `<request id>.<number>.<extension>`: the
 //! session made them in a folder that may be erased before the user looks. They go with it.
 
 use std::collections::BTreeMap;
@@ -58,6 +61,13 @@ pub enum Body {
         /// The image of the question itself: a file name next to the request.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         image: Option<String>,
+    },
+    /// Images `kindric show` puts before the user, who has nothing to answer.
+    Show {
+        /// What they are.
+        text: String,
+        /// File names next to the request.
+        images: Vec<String>,
     },
 }
 
@@ -142,6 +152,13 @@ pub const GONE_SECONDS: u64 = 10;
 /// A `kindric ask` nobody answered for this long is no longer waited for (decision 356).
 pub const ASK_LIFETIME_SECONDS: i64 = 18 * 3600;
 
+/// A `kindric show` the user did not look at for this long goes: a week, so that one made before a
+/// few days away is still there.
+pub const SHOW_LIFETIME_SECONDS: i64 = 7 * 24 * 3600;
+
+/// The longest text of a `kindric show`: it says what the images are, it is no report.
+const LONGEST_SHOWN_TEXT: usize = 300;
+
 /// The requests waiting for the user, oldest first, with their files. A file that cannot be read
 /// is left out.
 fn pending_files(root: &Path) -> Vec<(PathBuf, Request)> {
@@ -174,11 +191,16 @@ fn hook_gone(path: &Path, request: &Request, now: SystemTime) -> bool {
     waits && touched.and_then(|touched| now.duration_since(touched).ok()).is_some_and(|age| age.as_secs() >= GONE_SECONDS)
 }
 
-/// Whether `request` is a `kindric ask` asked `ASK_LIFETIME_SECONDS` or more before `now`. A
+/// Whether `request` is a `kindric ask` or a `kindric show` older than its lifetime at `now`. A
 /// permission or a question is left to its hook, which would write it again.
-fn ask_expired(request: &Request, now: SystemTime) -> bool {
+fn expired(request: &Request, now: SystemTime) -> bool {
     let now = now.duration_since(UNIX_EPOCH).ok().and_then(|since| i64::try_from(since.as_secs()).ok());
-    matches!(request.body, Body::Ask { .. }) && now.is_some_and(|now| now.saturating_sub(request.asked_at) >= ASK_LIFETIME_SECONDS)
+    let lifetime = match request.body {
+        Body::Ask { .. } => ASK_LIFETIME_SECONDS,
+        Body::Show { .. } => SHOW_LIFETIME_SECONDS,
+        Body::Permission { .. } | Body::Question { .. } => return false,
+    };
+    now.is_some_and(|now| now.saturating_sub(request.asked_at) >= lifetime)
 }
 
 /// The requests still waiting, once those whose hook is gone and the expired ones are settled.
@@ -187,7 +209,7 @@ pub fn live_pending(root: &Path, now: SystemTime) -> Vec<Request> {
     pending_files(root)
         .into_iter()
         .filter(|(path, request)| {
-            let dead = hook_gone(path, request, now) || ask_expired(request, now);
+            let dead = hook_gone(path, request, now) || expired(request, now);
             !(dead && settle(root, &request.session_id, &request.id).is_ok())
         })
         .map(|(_, request)| request)
@@ -374,7 +396,11 @@ message from them. A question you write in a reply instead goes at its end, with
 before it: the overview shows the last lines of the reply. When you know the possible answers, offer 2 \
 to 4 of them as buttons, the one you recommend first: after the context, `--choice \"<label>\" --why \
 \"<short reason>\"` for each. When seeing helps to choose (two mockups, two renders), add `--image \
-<file>` after a choice, or before the first one for an image of the question itself.";
+<file>` after a choice, or before the first one for an image of the question itself. When the user \
+must see an image and you have nothing to ask (a render they wait for, a before and after), use \
+`kindric show \"<one sentence: what it is>\" --image <file>`, 4 images at most: it stays in the overview \
+until they have seen it, and your next one replaces it. Never use it to say that a file is kept or that \
+work is done.";
 
 /// What `kindric ask` tells the session once the question is sent.
 pub const SENT: &str = "Question sent to the user through kindric's overview. Their answer will come \
@@ -383,6 +409,53 @@ left, end your turn now. Do not guess the answer.";
 
 const HOW: &str = "usage: kindric ask \"<question>\" \"<context: what you are doing, what you found, \
 why you need the user>\" [--image <file>] [--choice \"<label>\" [--why \"<reason>\"] [--image <file>]]…";
+
+/// What `kindric show` tells the session once the images are in the overview.
+pub const SHOWN: &str = "Shown to the user in kindric's overview, until they have seen it. Go on: no \
+answer is expected. If they write something about it, it comes as a message from them.";
+
+const HOW_SHOW: &str = "usage: kindric show \"<one sentence: what it is>\" --image <file> [--image <file>]…";
+
+/// The session `kindric <command>` runs in, or why it cannot be told.
+fn caller<'a>(session: Option<&'a str>, command: &str) -> Result<&'a str, String> {
+    session.filter(|id| !id.is_empty()).ok_or_else(|| {
+        format!("kindric {command} is run by a session of Claude Code, Codex or OpenCode: none of {} is set", SESSION_VARIABLES.join(", "))
+    })
+}
+
+/// `kindric show`, run by the session `session` in `cwd`: puts `images` and what they are in the
+/// overview, in place of what the session showed before. Works while the user is away: they see it
+/// when they are back.
+pub fn show_from_session(root: &Path, session: Option<&str>, cwd: &Path, text: &str, images: &[PathBuf], now_millis: u128) -> Result<Request, String> {
+    let session = caller(session, "show")?;
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > LONGEST_SHOWN_TEXT {
+        return Err(format!("say what it is in one sentence, {LONGEST_SHOWN_TEXT} characters at most. {HOW_SHOW}"));
+    }
+    let id = new_id(now_millis, std::process::id());
+    let kept = images.iter().enumerate().map(|(number, image)| keep_image(root, session, &id, number, &cwd.join(image)));
+    let shown = kept.collect::<Result<Vec<String>, String>>().and_then(|images| {
+        let request = Request {
+            id: id.clone(),
+            session_id: session.to_string(),
+            cwd: cwd.display().to_string(),
+            asked_at: i64::try_from(now_millis / 1000).unwrap_or(i64::MAX),
+            body: Body::Show { text: text.to_string(), images },
+        };
+        ask(root, &request).map_err(|error| format!("cannot write what to show in {}: {error}", root.display()))?;
+        Ok(request)
+    });
+    if shown.is_err() {
+        // The images copied before the one that failed.
+        let _ = settle(root, session, &id);
+        return shown;
+    }
+    let before = pending(root).into_iter().filter(|old| old.session_id == session && old.id != id && matches!(old.body, Body::Show { .. }));
+    for old in before {
+        settle(root, session, &old.id).map_err(|error| format!("shown, but what you showed before stays: {error}"))?;
+    }
+    shown
+}
 
 /// `kindric ask`, run by the session `session` (from `CLAUDE_CODE_SESSION_ID`) in `cwd`: puts its
 /// question in the overview, with the answers and the images of `options`. Refused without a
@@ -399,9 +472,7 @@ pub fn ask_from_session(
     options: &Options,
     now_millis: u128,
 ) -> Result<Request, String> {
-    let session = session.filter(|id| !id.is_empty()).ok_or_else(|| {
-        format!("kindric ask is run by a session of Claude Code, Codex or OpenCode: none of {} is set", SESSION_VARIABLES.join(", "))
-    })?;
+    let session = caller(session, "ask")?;
     let (question, context) = (question.trim(), context.trim());
     if question.is_empty() || context.is_empty() {
         return Err(format!("a question and its context are both needed. {HOW}"));
@@ -450,7 +521,7 @@ pub fn answer_words(question: &str, answer: &str) -> String {
 }
 
 /// The words to type for `answer` to the request `id` of `session`, while it waits. Only a
-/// `kindric ask` is answered by typing.
+/// `kindric ask` or a `kindric show` is answered by typing.
 pub fn typed_answer(root: &Path, session: &str, id: &str, answer: &str) -> Result<String, String> {
     let request = pending(root)
         .into_iter()
@@ -458,7 +529,8 @@ pub fn typed_answer(root: &Path, session: &str, id: &str, answer: &str) -> Resul
         .ok_or("this request is already settled")?;
     match request.body {
         Body::Ask { question, .. } => Ok(answer_words(&question, answer)),
-        _ => Err("only the answer to kindric ask is typed into the session".to_string()),
+        Body::Show { text, .. } => Ok(format!("About what you showed (\"{text}\"): {}", answer.trim())),
+        _ => Err("only the answer to kindric ask or kindric show is typed into the session".to_string()),
     }
 }
 
@@ -470,6 +542,19 @@ const SESSION_VARIABLES: [&str; 3] = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID
 /// An empty value names none.
 fn session_of_caller(ids: impl IntoIterator<Item = Option<String>>) -> Option<String> {
     ids.into_iter().flatten().find(|id| !id.is_empty())
+}
+
+/// `kindric show <text> <options>` from the environment Claude Code, Codex or OpenCode gives a shell
+/// command.
+pub fn run_show(text: &str, options: &[&str]) -> Result<(), String> {
+    let images = ask_options::parse_shown(options).map_err(|error| format!("{error}. {HOW_SHOW}"))?;
+    let root = default_root().map_err(|error| format!("cannot find kindric's data: {error}"))?;
+    let cwd = std::env::current_dir().map_err(|error| format!("cannot read the current folder: {error}"))?;
+    let session = session_of_caller(SESSION_VARIABLES.map(|name| std::env::var(name).ok()));
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    show_from_session(&root, session.as_deref(), &cwd, text, &images, now.as_millis())?;
+    println!("{SHOWN}");
+    Ok(())
 }
 
 /// `kindric ask <question> <context> <options>` from the environment Claude Code, Codex or OpenCode gives a
@@ -714,6 +799,41 @@ mod tests {
     }
 
     #[test]
+    fn a_session_shows_one_thing_at_a_time_until_it_is_seen() {
+        let (root, made) = (temp_root("show"), temp_root("show-made"));
+        fs::create_dir_all(&made).unwrap();
+        fs::write(made.join("a.png"), b"a").unwrap();
+        fs::write(made.join("b.png"), b"b").unwrap();
+        let show = |text: &str, images: &[&str], at: u128| {
+            show_from_session(&root, Some("aaaa-1111"), &made, text, &images.iter().map(PathBuf::from).collect::<Vec<_>>(), at)
+        };
+        let question = request("aaaa-1111", "9-9", 9, Body::ask("Merge?", "c", false));
+        ask(&root, &question).unwrap();
+        show("Before", &["a.png"], 5_000).unwrap();
+        let shown = show(" After ", &["a.png", "b.png"], 6_000).unwrap();
+        let Body::Show { text, images } = &shown.body else { panic!("{shown:?}") };
+        assert_eq!((text.as_str(), images.len()), ("After", 2));
+        assert_eq!(pending(&root), [shown.clone(), question], "the first is replaced, the question stays");
+        assert_eq!(fs::read_dir(root.join("aaaa-1111")).unwrap().count(), 4, "two requests, two images");
+
+        assert_eq!(typed_answer(&root, "aaaa-1111", &shown.id, " Nice ").unwrap(), "About what you showed (\"After\"): Nice");
+        assert!(!answered_in_session(&shown, r#"{"type":"user","timestamp":"2030-01-01T00:00:00Z","message":{"content":"go on"}}"#), "a message about something else leaves it");
+
+        let at = |seconds: i64| UNIX_EPOCH + std::time::Duration::from_secs(seconds.unsigned_abs());
+        let shows = |now: i64| live_pending(&root, at(now)).iter().any(|request| request.id == shown.id);
+        assert!(shows(6 + ASK_LIFETIME_SECONDS), "longer than a question");
+        assert!(!shows(6 + SHOW_LIFETIME_SECONDS));
+
+        assert!(show("", &["a.png"], 7_000).unwrap_err().contains("one sentence"));
+        assert!(show(&"a".repeat(301), &["a.png"], 7_000).unwrap_err().contains("one sentence"));
+        assert!(show("Gone", &["a.png", "gone.png"], 8_000).unwrap_err().contains("gone.png"));
+        assert!(!root.join("aaaa-1111").exists(), "nothing left of one refused");
+        assert!(show_from_session(&root, None, &made, "x", &["a.png".into()], 1).unwrap_err().contains("kindric show is run by a session"));
+        fs::remove_dir_all(made).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn the_page_reads_only_the_images_of_a_request() {
         let root = Path::new("/data/overview");
         assert_eq!(image_path(root, "aaaa-1111", "1-2", "1-2.0.png").unwrap(), root.join("aaaa-1111").join("1-2.0.png"));
@@ -771,6 +891,7 @@ mod tests {
         assert!(START.contains(r#"kindric ask "<question>" "<context>""#) && START.contains("AskUserQuestion"));
         assert!(START.contains("in 2 or 3 sentences") && START.contains("the last lines of the reply"), "{START}");
         assert!(START.contains(r#"`--choice "<label>" --why "<short reason>"`"#) && START.contains("`--image <file>`"), "{START}");
+        assert!(START.contains(r#"`kindric show "<one sentence: what it is>" --image <file>`"#), "{START}");
     }
 
     #[test]

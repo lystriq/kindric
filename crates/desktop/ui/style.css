@@ -5162,11 +5162,6 @@ span.groups-blocked {
 .overview-count.is-done strong {
   color: var(--done);
 }
-
-.overview-count.is-kept strong {
-  color: var(--active);
-}
-
 .control-body {
   display: grid;
   gap: 10px;
@@ -5239,7 +5234,7 @@ span.groups-blocked {
 
 .row-detail {
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   cursor: default;
 }
@@ -5297,7 +5292,7 @@ span.groups-blocked {
   color: var(--text);
 }
 
-/* The task list, above the last screen and the files kept (decision 368). */
+/* The task list, above the last screen (decision 368). */
 .detail-tasks {
   grid-column: 1 / -1;
 }
@@ -5331,64 +5326,6 @@ span.groups-blocked {
   overflow-wrap: anywhere;
   color: var(--text);
 }
-
-.detail-kept {
-  display: grid;
-  gap: 6px;
-  align-content: start;
-}
-
-.detail-file {
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: center;
-  padding: 6px 10px;
-  border: var(--stroke) solid var(--line);
-  border-radius: var(--radius);
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  color: var(--text);
-  cursor: pointer;
-}
-
-.detail-file:hover {
-  border-color: var(--active);
-}
-
-.detail-file.fresh {
-  border-color: var(--waiting);
-}
-
-.detail-badge {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 26px;
-  overflow: hidden;
-  border-radius: 4px;
-  background: var(--raised);
-  font-size: 10px;
-  color: var(--muted);
-}
-
-.detail-thumb {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.detail-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detail-time {
-  color: var(--muted);
-}
-
 .row-prompt, .prompt-all {
   display: grid;
   gap: 6px;
@@ -5415,15 +5352,6 @@ span.groups-blocked {
   color: var(--faint);
   cursor: default;
 }
-
-.figure-new {
-  margin-left: 8px;
-  padding: 0 6px;
-  border: var(--stroke) solid var(--waiting);
-  border-radius: var(--radius);
-  color: var(--waiting);
-}
-
 .row-badge.files {
   border-color: var(--line-strong);
   background: transparent;
@@ -5448,7 +5376,7 @@ span.groups-blocked {
 
 .row-line {
   display: grid;
-  grid-template-columns: 10px minmax(120px, 190px) minmax(0, 1fr) 160px 150px 70px 76px;
+  grid-template-columns: 10px minmax(120px, 190px) minmax(0, 1fr) 150px 70px 76px;
   gap: 14px;
   align-items: center;
   min-width: 0;
@@ -5493,48 +5421,8 @@ span.groups-blocked {
   border-color: var(--done);
   color: var(--done);
 }
-
-.row-kept {
-  grid-column: 4;
-  justify-self: end;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  border: var(--stroke) solid transparent;
-  border-radius: var(--radius);
-  white-space: nowrap;
-  color: var(--text);
-  cursor: pointer;
-}
-
-.row-kept.fresh {
-  border-color: var(--waiting);
-  color: var(--text-strong);
-}
-
-.row-kept.none {
-  color: var(--faint-text);
-  cursor: default;
-}
-
-.row-kept:not(.none):hover {
-  border-color: var(--active);
-}
-
-.row-thumb {
-  width: 20px;
-  height: 20px;
-  object-fit: cover;
-  border-radius: 3px;
-}
-
-.row-thumb[hidden] {
-  display: none;
-}
-
 .row-ctx {
-  grid-column: 5;
+  grid-column: 4;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) 36px;
   gap: 8px;
@@ -5553,7 +5441,7 @@ span.groups-blocked {
 }
 
 .row-account {
-  grid-column: 6;
+  grid-column: 5;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5562,14 +5450,14 @@ span.groups-blocked {
 }
 
 /* A narrow row: on one line, "waiting for you" after the project's name would be cut, so it takes a line
-   of its own, under the name, with its badges and what it kept. The short columns stay on the
+   of its own, under the name, with its badges. The short columns stay on the
    first line, aligned from row to row. */
 @container row (width < 1000px) {
   .row-line {
     grid-template-columns: 10px minmax(0, 1fr) 150px 70px 76px;
     grid-template-areas:
       "dot name ctx account resume"
-      ". doing doing kept kept";
+      ". doing doing doing doing";
     row-gap: 6px;
   }
 
@@ -5584,11 +5472,6 @@ span.groups-blocked {
   .row-doing {
     grid-area: doing;
   }
-
-  .row-kept {
-    grid-area: kept;
-  }
-
   .row-ctx {
     grid-area: ctx;
   }
@@ -5598,31 +5481,21 @@ span.groups-blocked {
   }
 }
 
-/* Narrower still: the context keeps its number, without its bar; what it kept goes on
-   a third line, and "nothing kept" goes away. */
+/* Narrower still: the context keeps its number, without its bar. */
 @container row (width < 500px) {
   .row-line {
     grid-template-columns: 10px minmax(0, 1fr) 72px 76px;
     grid-template-areas:
       "dot name ctx account"
       ". doing doing doing"
-      ". kept kept resume";
+      ". . . resume";
     row-gap: 0;
   }
 
   /* Spaced by margins, not by the grid's gap: an empty third line takes no room. */
-  .row-doing, .row-kept {
+  .row-doing {
     margin-top: 6px;
   }
-
-  .row-kept {
-    justify-self: start;
-  }
-
-  .row-kept.none {
-    display: none;
-  }
-
   .row-ctx {
     grid-template-columns: auto 36px;
   }
@@ -6380,6 +6253,19 @@ span.groups-blocked {
   object-fit: contain;
 }
 
+/* What a session shows (`kindric show`, decision 878): one image as large as the page lets it, several
+   side by side. */
+.shown-images.several {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 16px;
+}
+
+.shown-images .offer-image img {
+  aspect-ratio: auto;
+  max-height: 60vh;
+}
+
 #request-image {
   width: auto;
   max-width: 96vw;
@@ -6419,7 +6305,7 @@ span.groups-blocked {
   background: var(--surface);
 }
 
-.row-kept.none, .row-ctx.ctx-low, .row-ctx.ctx-none {
+.row-ctx.ctx-low, .row-ctx.ctx-none {
   visibility: hidden;
 }
 

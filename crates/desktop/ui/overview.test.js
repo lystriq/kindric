@@ -15,12 +15,7 @@ import {
   changedOf,
   choicesAnswer,
   contextLevel,
-  extensionOf,
   figureText,
-  groupNote,
-  keptLabel,
-  keptText,
-  keptTime,
   leftText,
   lineOf,
   nextAsking,
@@ -154,13 +149,6 @@ test("within a group, the last active first; a session without a transcript last
   assert.deepEqual(labels(allView(asks, tabs).needs), ["asked last", "asked first"]);
 });
 
-test("a row says how many files its session kept and how many are new", () => {
-  assert.equal(keptLabel(0, 0), "nothing kept");
-  assert.equal(keptLabel(1, 0), "1 kept");
-  assert.equal(keptLabel(3, 2), "3 kept · 2 new");
-  assert.equal(keptLabel(0, 1), "1 kept · 1 new", "a new file not counted yet is still kept");
-});
-
 test("an account is shown with sessions running or figures, framed from 80% of its five hours", () => {
   const rows = [row("a", 1), row("b", 1, { account: "pro" }), row("c", 1, { account: "louis", ...paused }), row("d", 1, { account: "old", ...paused })];
   const usages = [
@@ -247,13 +235,6 @@ test("a project counts the files its sessions changed, each session on its own",
   assert.deepEqual(changedOf([]), { total: 0, sessions: [] });
 });
 
-test("a group of all says what its project changed and kept, only what there is", () => {
-  assert.equal(groupNote(4, 2), "4 files changed · 2 new artifacts");
-  assert.equal(groupNote(1, 0), "1 file changed");
-  assert.equal(groupNote(0, 1), "1 new artifact");
-  assert.equal(groupNote(0, 0), "");
-});
-
 test("a figure is singular for one only", () => {
   assert.equal(figureText(1, "worktree", "worktrees"), "1 worktree");
   assert.equal(figureText(3, "worktree", "worktrees"), "3 worktrees");
@@ -267,22 +248,6 @@ test("the last screen says how long ago the session wrote", () => {
   assert.equal(ageText(1000, 1000 + 2 * 3600 + 5), "2 h ago");
   assert.equal(ageText(1000, 1000 + 3 * 86400), "3 d ago");
   assert.equal(ageText(1010, 1000), "now", "a clock a little ahead is not in the future");
-});
-
-test("a kept file says when: now, the time today, else the date", () => {
-  const at = (...parts) => new Date(...parts).getTime() / 1000;
-  const now = at(2026, 10, 16, 21, 30);
-  assert.equal(keptTime(now - 20, now), "now");
-  assert.equal(keptTime(at(2026, 10, 16, 14, 2), now), "14:02");
-  assert.equal(keptTime(at(2026, 10, 15, 23, 59), now), "15/11/2026");
-});
-
-test("a kept file shows its extension", () => {
-  assert.equal(extensionOf("control-center-c.PNG"), "png");
-  assert.equal(extensionOf("deck.html"), "html");
-  assert.equal(extensionOf("Makefile"), "file");
-  assert.equal(extensionOf(".env"), "file");
-  assert.equal(extensionOf("odd."), "file");
 });
 
 test("a context bar turns amber from 60%, red from 80%", () => {
@@ -372,14 +337,6 @@ test("the answer to AskUserQuestion waits for every question, labels joined, Oth
   assert.equal(answersInOneClick(questions), false);
   assert.equal(answersInOneClick(questions.slice(0, 1)), true);
   assert.equal(answersInOneClick(questions.slice(1)), false);
-});
-
-test("the files a session kept and not seen are named, the latest first, three at most", () => {
-  const kept = (name) => ({ session_id: "s-logo", project: "/home/u/socials", group: null, name, image: true });
-  assert.equal(keptText([kept("logo.png")]), "kept logo.png");
-  const four = ["a.png", "b.png", "c.png", "d.png"].map(kept);
-  assert.equal(keptText(four), "kept d.png, c.png, b.png +1");
-  assert.deepEqual([...requestsBySession(four).keys()], ["s-logo"], "grouped by session like the requests");
 });
 
 // Decision 368: the task list of a session says what it does, how far it is and the time left.

@@ -1,7 +1,6 @@
 import { DirectoryField } from "./directories.js";
 import { icon } from "./icons.js";
 import { imageType, Panes, sameSession } from "./panes.js";
-import { SmallImages } from "./small-images.js";
 import { applyTheme, customColorsOf, nextProjectTheme, nextTheme, themeNamed, THEMES } from "./themes.js";
 import { mark, note, startTrace, traced } from "./trace.js";
 import { askTrust } from "./helper.js";
@@ -345,7 +344,7 @@ function renderOverview() {
   overview.render(lastView, overviewRows(), overviewTabs(), lastView.accounts, keyText("new-session"));
 }
 
-// The limits of the accounts, the context of the sessions and what each kept, read every 5 s
+// The limits of the accounts, the context of the sessions, read every 5 s
 // while the control center shows: the status lines write them, no refresh brings them.
 async function readControlFigures() {
   if (!panes.state?.overview) return;
@@ -432,7 +431,7 @@ async function readPageEdits() {
 }
 
 // The files sessions kept for the user and not yet seen (346), read every second too: a session
-// keeps one at any time. Its chip and its card show them.
+// keeps one at any time. Its chip shows them.
 async function readNewArtifacts() {
   let artifacts;
   try {
@@ -442,23 +441,8 @@ async function readNewArtifacts() {
     return;
   }
   if (!overview.setArtifacts(artifacts)) return;
-  smallImages.keepOnly(new Set([...artifacts.files, ...overview.keptShown()].map(smallImageKey)));
   if (panes.state !== null) panes.decorate();
   renderChips(lastView);
-  renderOverview();
-}
-
-// Small images of the control center, by "project/group/name": kept while the file is new or in the
-// detail of the session picked.
-const smallImages = new SmallImages();
-
-function smallImageKey(artifact) {
-  return `${artifact.project ?? ""}/${artifact.group ?? ""}/${artifact.name}`;
-}
-
-function thumbnailOf(artifact) {
-  const args = { project: artifact.project, group: artifact.group, name: artifact.name };
-  return smallImages.address(smallImageKey(artifact), imageType(artifact.name), () => invoke("artifact_bytes", args));
 }
 
 // The closed group of a session's account, whose artifacts are kept apart; null for the others.
@@ -473,7 +457,7 @@ async function closedGroupOf(session) {
   }
 }
 
-// What a session kept, from its chip or its card: in its pane, else (it runs in another terminal,
+// What a session kept, from its chip: in its pane, else (it runs in another terminal,
 // or `session` is only a tab) in the artifacts window of `project`.
 function openKept(session, project) {
   return session.short_id ? openSession(session, "artifacts") : openArtifactsOf(session, project);
@@ -1469,12 +1453,9 @@ const overview = new Overview(document.getElementById("overview"), {
   onType: typeAnswer,
   onPrompt: typePrompt,
   onDetail: (row) => invoke("session_detail", { account: row.account, sessionId: row.session_id }),
-  onOpenFile: (file) => invoke("open_artifact", { project: file.project, group: file.group, name: file.name }).catch(setStatus),
   onProjectFigures: (tab) => invoke("project_figures", { project: tab.directory }),
   onChanges: (row) => changesWindow.open(row.account, row.short_id, row.label),
   onWorktrees: (tab) => worktreesWindow.open(tab.directory, tab.name),
-  onArtifacts: openKept,
-  thumbnailOf,
   onNewSession: (project) => openNewSession(project),
   onAddProject: openProjectForm,
   onSetInAll: (tab, shown) =>

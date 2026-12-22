@@ -239,12 +239,13 @@ pub fn outdated<'a>(input: &str, pending: &'a [Request]) -> Vec<&'a Request> {
 /// The request for the overview, for `input` (the JSON Claude Code gives a Stop hook) and the end
 /// of the session's timeline. None when the turn asks nothing, when the session already has a
 /// request in `pending` that is not a question of an earlier reply (a `kindric ask` it made
-/// itself, a permission), or while the user is away from it (marks in `away_root`): it decides
+/// itself, a permission; what it shows asks nothing), or while the user is away from it (marks in `away_root`): it decides
 /// alone then. The question of an earlier reply does not count: this one replaces it (`outdated`).
 pub fn request_for(input: &str, timeline_tail: &str, pending: &[Request], away_root: &Path, now_millis: u128) -> Option<Request> {
     let input: Value = serde_json::from_str(input).ok()?;
     let session = stopped_session(&input)?;
-    if pending.iter().any(|request| request.session_id == session && !is_from_reply(request)) {
+    let asks = |request: &&Request| !matches!(request.body, Body::Show { .. }) && !is_from_reply(request);
+    if pending.iter().filter(asks).any(|request| request.session_id == session) {
         return None;
     }
     let now = i64::try_from(now_millis / 1000).unwrap_or(i64::MAX);
@@ -480,6 +481,8 @@ mod tests {
         let start = json!({"session_id": SESSION, "hook_event_name": "SessionStart"}).to_string();
         assert!(outdated(&start, &pending).is_empty() && outdated("", &pending).is_empty());
         assert!(outdated(&stop(), &[asked(SESSION)]).is_empty(), "a kindric ask stays");
+        let shown = Request { body: Body::Show { text: "The page".into(), images: vec![] }, ..asked(SESSION) };
+        assert!(outdated(&stop(), &[shown]).is_empty(), "what it shows too");
     }
 
     #[test]
