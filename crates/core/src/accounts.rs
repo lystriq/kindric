@@ -833,9 +833,10 @@ pub fn provider_labels(paths: &Paths, names: &[String]) -> BTreeMap<String, Stri
         .collect()
 }
 
-/// Takes `name` off the list of accounts; its directory stays.
-pub fn forget_account(paths: &Paths, name: &str) -> io::Result<()> {
-    account::forget(paths, name).map_err(library_error)
+/// Takes `name` off the list of accounts. Its directory stays, unless `delete_folder`.
+pub fn forget_account(paths: &Paths, name: &str, delete_folder: bool) -> io::Result<()> {
+    let forget = if delete_folder { account::forget_and_delete } else { account::forget };
+    forget(paths, name).map_err(library_error)
 }
 
 /// The size, in KB, above which sessions are warned about the memory they open at startup; the
@@ -1007,9 +1008,31 @@ mod tests {
         assert_eq!(registry::list_accounts(&paths).expect("list"), ["essai"]);
         let dir = paths.account_dir("essai");
         assert!(dir.is_dir());
-        forget_account(&paths, "essai").expect("forget");
+        forget_account(&paths, "essai", false).expect("forget");
         assert!(registry::list_accounts(&paths).expect("list").is_empty());
         assert!(dir.is_dir(), "the directory stays");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_account_forgotten_with_its_folder_leaves_the_other_accounts_alone() {
+        let (root, paths) = scratch_paths("forget-delete");
+        add_account(&paths, "essai").expect("add");
+        add_account(&paths, "autre").expect("add");
+        let dir = paths.account_dir("essai");
+        write(&dir.join("projects").join("a.jsonl"), "{}");
+        forget_account(&paths, "essai", true).expect("forget");
+        assert!(!dir.exists(), "the directory is deleted");
+        assert_eq!(registry::list_accounts(&paths).expect("list"), ["autre"]);
+        assert!(paths.account_dir("autre").is_dir());
+
+        std::fs::create_dir_all(&dir).expect("a folder no account owns");
+        assert!(forget_account(&paths, "essai", true).is_err());
+        assert!(dir.is_dir(), "the folder of an account not listed is left alone");
+
+        std::fs::remove_dir_all(paths.account_dir("autre")).expect("remove");
+        forget_account(&paths, "autre", true).expect("a folder already gone");
+        assert!(registry::list_accounts(&paths).expect("list").is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1125,7 +1148,7 @@ mod tests {
         let default = add_account(&paths, DEFAULT_ACCOUNT).expect_err("default").to_string();
         assert!(default.contains("reserved"), "{default}");
         assert!(add_account(&paths, "../out").is_err());
-        assert!(forget_account(&paths, "absent").is_err());
+        assert!(forget_account(&paths, "absent", false).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

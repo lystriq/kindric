@@ -624,11 +624,11 @@ fn set_account_key(name: String, key: String) -> Result<(), String> {
     accounts::set_account_key(&paths, &name, &key).map_err(|error| error.to_string())
 }
 
-/// Takes an account off the list of kindric-accounts; its directory stays.
-#[tauri::command]
-fn forget_account(name: String) -> Result<(), String> {
+/// Takes an account off the list of kindric-accounts; its directory stays, unless `delete_folder`.
+#[tauri::command(async)]
+fn forget_account(name: String, delete_folder: bool) -> Result<(), String> {
     let paths = accounts::paths().map_err(|error| error.to_string())?;
-    accounts::forget_account(&paths, &name).map_err(|error| error.to_string())
+    accounts::forget_account(&paths, &name, delete_folder).map_err(|error| error.to_string())
 }
 
 /// The memory warning of the settings, in KB.

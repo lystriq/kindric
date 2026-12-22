@@ -377,8 +377,11 @@ export class SettingsWindow {
     if (box) actions.append(this.statsCheckbox(account.name, box.shown));
     if (this.confirming === account.name) {
       const running = account.sessions > 0 ? ` ${plural(account.sessions, "session")} keep running, hidden from kindric.` : "";
-      item.append(element("span", "account-confirm", `take ${account.name} off the list? its folder stays: ${account.dir}.${running}`));
-      actions.append(button("remove", () => this.forget(account.name), "danger"), button("cancel", () => this.confirm(null)));
+      item.append(element("span", "account-confirm", `take ${account.name} off the list? its login, settings and conversations are in ${account.dir}.${running}`));
+      actions.append(button("keep folder", () => this.forget(account.name, false)));
+      // Sessions that run would write in the folder again.
+      if (account.sessions === 0) actions.append(button("delete folder", () => this.forget(account.name, true), "danger"));
+      actions.append(button("cancel", () => this.confirm(null)));
     } else if (this.keying === account.name) {
       item.append(this.keyForm(account));
     } else if (provider && (account.agent ?? "claude-code") === "claude-code") {
@@ -544,10 +547,13 @@ export class SettingsWindow {
     logIn(this.outbox, name, () => this.reload());
   }
 
-  async forget(name) {
+  async forget(name, deleteFolder) {
     this.confirming = null;
+    this.draw();
+    this.message.textContent = deleteFolder ? `deleting the folder of ${name}…` : "";
     try {
-      await invoke("forget_account", { name });
+      await invoke("forget_account", { name, deleteFolder });
+      this.message.textContent = "";
     } catch (error) {
       this.message.textContent = `${error}`;
     }

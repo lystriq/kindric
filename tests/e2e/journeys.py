@@ -3621,7 +3621,7 @@ class ProviderAccountAddedWithItsKey(Journey):
 
 class AccountAddedThenRemoved(Journey):
     """The settings add an account: kindric-accounts creates it and Claude Code's login runs in the
-    helper window. "remove" asks first, then takes it off the list and leaves its folder on disk."""
+    helper window. "remove" asks first, then takes it off the list and keeps or deletes its folder, as answered."""
 
     EXTRA_DIR = os.path.join(HOME, ".local/share/kindric-accounts/extra")
 
@@ -3630,6 +3630,14 @@ class AccountAddedThenRemoved(Journey):
 
     def account_states(self) -> list[str]:
         return texts(self.driver, "#settings li.account .account-state")
+
+    def ask_to_remove_extra(self) -> None:
+        found = self.driver.script("""const row = [...document.querySelectorAll('#settings li.account')].find((item) => item.querySelector('.account-name').textContent === 'extra');
+          return [...row.querySelectorAll('.account-actions button')].find((button) => button.textContent === 'remove');""")
+        self.driver.click(str(found[ELEMENT_KEY]))
+        question = wait_until("the question", lambda: texts(self.driver, "#settings .account-confirm") or None)
+        self.assertEqual(question, [f"take extra off the list? its login, settings and conversations are in {self.EXTRA_DIR}."])
+        self.assertIn("extra", accounts("list"), "removed before the answer")
 
     def test_add_log_in_remove(self) -> None:
         driver = self.driver
@@ -3648,16 +3656,24 @@ class AccountAddedThenRemoved(Journey):
         self.assertIn("extra", self.account_names())
         self.assertIn("extra", accounts("list"))
 
-        found = driver.script("""const row = [...document.querySelectorAll('#settings li.account')].find((item) => item.querySelector('.account-name').textContent === 'extra');
-          return [...row.querySelectorAll('.account-actions button')].find((button) => button.textContent === 'remove');""")
-        driver.click(str(found[ELEMENT_KEY]))
-        question = wait_until("the question", lambda: texts(driver, "#settings .account-confirm") or None)
-        self.assertEqual(question, [f"take extra off the list? its folder stays: {self.EXTRA_DIR}."])
-        self.assertIn("extra", accounts("list"), "removed before the answer")
-        click_text(driver, "#settings li.account .account-actions button.danger", "remove")
+        self.ask_to_remove_extra()
+        click_text(driver, "#settings li.account .account-actions button", "keep folder")
         wait_until("extra off the list", lambda: self.account_names() == ["work"] or None)
         self.assertNotIn("extra", accounts("list"))
         self.assertTrue(os.path.isdir(self.EXTRA_DIR), "the account's folder removed")
+
+        accounts("add", "extra")
+        driver.press(ESCAPE)
+        wait_until("the settings closed", lambda: not dialog_open(driver, "settings"))
+        driver.press(CONTROL, ",")
+        wait_until("extra listed again", lambda: "extra" in self.account_names() or None)
+        self.ask_to_remove_extra()
+        driver.screenshot(os.path.join(OUT, "AccountAddedThenRemoved-question.png"))
+        click_text(driver, "#settings li.account .account-actions button.danger", "delete folder")
+        wait_until("extra off the list again", lambda: self.account_names() == ["work"] or None)
+        self.assertNotIn("extra", accounts("list"))
+        left = [os.path.join(folder, name) for folder, _, names in os.walk(self.EXTRA_DIR) for name in names]
+        self.assertFalse(os.path.exists(self.EXTRA_DIR), f"the account's folder left behind: {left}")
 
 
 class CodexAccountAddedFromSettings(Journey):
