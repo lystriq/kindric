@@ -7,9 +7,10 @@
 // the place of the list: Esc goes back one step. « launch » opens the launch window over the page
 // (workflows-launch.js).
 
-import { VIEWS, KIND_ICONS, chain, folderName, gaveText, goingCount, history, lastRun, lasted, matching, projectsOf, stage, startedByText, startsOf, when, endText } from "./workflows-board.js";
+import { VIEWS, KIND_ICONS, chain, drawnFrom, folderName, gaveText, goingCount, history, lastRun, lasted, matching, projectsOf, stage, startedByText, startsOf, when, endText } from "./workflows-board.js";
 import { icon } from "./icons.js";
 import { namesShown } from "./ui-file.js";
+import { Press } from "./press.js";
 import { forPage } from "./work-pages.js";
 import { KIND_NAMES } from "./workflows-graph.js";
 import { WorkflowEditor } from "./workflows-editor.js";
@@ -75,6 +76,9 @@ export class WorkflowsPage {
     this.viewName = "now";
     this.blueprints = { blueprints: [], unreadable: [] };
     this.runs = { runs: [], waiting: [], unreadable: [] };
+    // What the runs on screen were drawn from (`drawnFrom`).
+    this.drawn = null;
+    this.press = new Press(root, () => this.draw());
     this.stopping = null;
     this.timer = null;
     for (const tab of this.tabs) tab.addEventListener("click", () => this.switchTo(tab.dataset.view));
@@ -218,15 +222,16 @@ export class WorkflowsPage {
     const going = goingCount(this.runs);
     this.badge.hidden = going === 0;
     this.badge.textContent = `${count(going, "workflow")} running`;
-    if (this.page.isOpen) this.draw();
+    if (this.page.isOpen && drawnFrom(this.runs) !== this.drawn) this.draw();
   }
 
   draw() {
-    if (!this.page.isOpen) return;
+    if (!this.page.isOpen || this.press.putsOff()) return;
+    this.drawn = drawnFrom(this.runs);
     if (this.viewName === "history") this.fillFilters();
     for (const name of this.viewName === "now" ? ["running", "blueprints"] : ["history"]) {
       const box = this.boxes[name];
-      // The rows are drawn anew every 2 s: the button that had the focus gets it back.
+      // The rows are drawn anew every 2 s while a workflow runs: the button that had the focus gets it back.
       const focused = box.contains(document.activeElement) ? document.activeElement.dataset?.focus : undefined;
       const rows = this[`${name}Rows`]();
       box.replaceChildren(...rows);

@@ -111,6 +111,12 @@ export function goingCount(listing) {
   return (listing?.runs ?? []).filter((row) => !row.ended).length + (listing?.waiting ?? []).length;
 }
 
+// What the rows of `listing` depend on: they are drawn again only when it changes. The time counts
+// while something runs, for how long it has, and the day always, for « today » and « yesterday ».
+export function drawnFrom(listing, now = Date.now()) {
+  return JSON.stringify([goingCount(listing) > 0 ? now : new Date(now).toDateString(), listing]);
+}
+
 // The state of one node of a run, for its box: done, running, waiting, stopped, or none (not
 // reached yet).
 export function boxState(stage) {

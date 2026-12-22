@@ -5676,7 +5676,8 @@ class WorkflowsPage(Journey):
             requestAnimationFrame(look);
             """
         )
-        driver.click(opener)
+        # The page reads the runs again every 2 s: the click counts even when that comes before the release.
+        driver.hold(opener, 2500)
         places = wait_until("ten frames of the run", lambda: driver.script("return window.nodePlaces.length >= 10 && window.nodePlaces"))
         self.assertEqual(len(set(places)), 1, places)
         wait_until("the first command done", lambda: "is-done" in node_class(driver, ".wf-runview", "command"), timeout=60)

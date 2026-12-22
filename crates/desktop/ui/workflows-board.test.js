@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { chain, duration, endText, folderName, gaveText, goingCount, history, lastRun, lasted, matching, projectsOf, scheduleText, stage, startedByText, startsOf, when } from "./workflows-board.js";
+import { chain, drawnFrom, duration, endText, folderName, gaveText, goingCount, history, lastRun, lasted, matching, projectsOf, scheduleText, stage, startedByText, startsOf, when } from "./workflows-board.js";
 
 // Local noon, 14 Dec 2026, in seconds and milliseconds.
 const NOON = new Date(2026, 11, 14, 12, 0).getTime();
@@ -72,6 +72,15 @@ test("the bar counts the runs going and the launches waiting", () => {
   assert.equal(lastRun(listing, "triage").id, "a");
   assert.equal(lastRun(listing, "other"), null);
   assert.equal(goingCount(undefined), 0);
+});
+
+test("the rows are drawn again when the runs change, the day does, or while one runs", () => {
+  const ended = { runs: [row({ ended: { end: "finished", at: at(14, 9) } })], waiting: [], unreadable: [] };
+  assert.equal(drawnFrom(ended, NOON), drawnFrom(structuredClone(ended), NOON + 2000));
+  assert.notEqual(drawnFrom(ended, NOON), drawnFrom({ ...ended, runs: [] }, NOON));
+  assert.notEqual(drawnFrom(ended, NOON), drawnFrom(ended, NOON + 86400000), "today becomes yesterday");
+  const going = { ...ended, runs: [row({})] };
+  assert.notEqual(drawnFrom(going, NOON), drawnFrom(going, NOON + 2000), "how long it has run");
 });
 
 test("a going run says where it is, its pass, a wait for an account and what sent it back", () => {
