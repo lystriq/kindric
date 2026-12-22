@@ -2085,10 +2085,18 @@ class ArtifactPageInKindric(Journey):
 
         # From inside the page to the next file, and back with the keys of the window.
         driver.click(driver.find("#hello"))
-        driver.press(ALT, ARROW_RIGHT)
+        # A field of the page, and a page that takes the arrows itself, keep them.
+        driver.script("document.body.insertAdjacentHTML('beforeend', '<input id=field value=ab>'); document.querySelector('#field').focus();")
+        driver.press(ARROW_RIGHT)
+        driver.script("""document.querySelector('#field').remove();
+          window.taken = 0;
+          document.addEventListener('keydown', (event) => { event.preventDefault(); window.taken += 1; }, { once: true });""")
+        driver.press(ARROW_RIGHT)
+        self.assertEqual(driver.script("return window.taken;"), 1, "still in the page, which took the arrow")
+        driver.press(ARROW_RIGHT)
         driver.parent_frame()
         wait_until("the file after the page", lambda: not driver.find_all("#artifacts iframe.artifact-page") and driver.find_all("#artifacts .viewer-text"))
-        driver.press(ALT, ARROW_LEFT)
+        driver.press(ARROW_LEFT)
         frame = wait_until("the page again", lambda: driver.find_all("#artifacts iframe.artifact-page") or None)[0]
         driver.frame(frame)
         driver.click(wait_until("its text", lambda: driver.find_all("#hello") or None)[0])
