@@ -2,6 +2,7 @@
 //! moves bytes and sizes.
 
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -16,9 +17,41 @@ type SharedMaster = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 
 pub struct Pane {
     master: SharedMaster,
-    writer: Box<dyn Write + Send>,
+    input: Input,
     killer: Box<dyn ChildKiller + Send + Sync>,
     waiter: Option<JoinHandle<()>>,
+}
+
+/// What is typed into the program, written by a thread of its own: a program that does not read
+/// blocks the writer once the system's buffer is full, and the window must not wait for it.
+struct Input {
+    waiting: Sender<Vec<u8>>,
+    /// The bytes the program's terminal has not taken yet.
+    pending: Arc<AtomicUsize>,
+}
+
+impl Input {
+    /// The thread ends with the pane or at the first failed write. One blocked in a write when its
+    /// program ends stays there until kindric closes: the system does not wake it.
+    fn to(mut writer: Box<dyn Write + Send>) -> Self {
+        let (waiting, typed) = mpsc::channel::<Vec<u8>>();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let left = Arc::clone(&pending);
+        thread::spawn(move || {
+            for bytes in typed {
+                if writer.write_all(&bytes).and_then(|()| writer.flush()).is_err() {
+                    break;
+                }
+                left.fetch_sub(bytes.len(), Ordering::SeqCst);
+            }
+        });
+        Self { waiting, pending }
+    }
+
+    fn send(&self, bytes: &[u8]) -> io::Result<()> {
+        self.pending.fetch_add(bytes.len(), Ordering::SeqCst);
+        self.waiting.send(bytes.to_vec()).map_err(|_| io::Error::other("the session has ended"))
+    }
 }
 
 fn pty_error(error: impl ToString) -> io::Error {
@@ -121,12 +154,17 @@ impl Pane {
         let (sender, chunks) = mpsc::channel();
         thread::spawn(move || forward(reader, sender));
         thread::spawn(move || gather(&chunks, on_output, on_exit));
-        Ok(Self { master, writer, killer, waiter: Some(waiter) })
+        Ok(Self { master, input: Input::to(writer), killer, waiter: Some(waiter) })
     }
 
-    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.writer.write_all(bytes)?;
-        self.writer.flush()
+    /// Types `bytes` after what was typed before, without waiting for the program to read them.
+    pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
+        self.input.send(bytes)
+    }
+
+    /// Whether the program's terminal took everything typed so far.
+    pub fn took_all(&self) -> bool {
+        self.input.pending.load(Ordering::SeqCst) == 0
     }
 
     pub fn resize(&self, columns: u16, rows: u16) -> io::Result<()> {
@@ -282,16 +320,52 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn typed_input_reaches_the_program() {
-        let (mut pane, seen) = open(&shell("read line; printf 'got:%s' \"$line\""), 80, 24);
+        let (pane, seen) = open(&shell("read line; printf 'got:%s' \"$line\""), 80, 24);
         pane.write(b"abc\r").expect("write");
         let text = wait_for(&seen, "got:abc");
         assert!(text.contains("got:abc"), "{text:?}");
     }
 
+    /// A big paste into a program that does not read: the window goes on, and the pane closes.
+    #[test]
+    #[cfg(unix)]
+    fn a_program_that_does_not_read_never_holds_the_one_who_types() {
+        let (pane, seen) = open(&shell("printf ready; sleep 30"), 80, 24);
+        assert!(wait_for(&seen, "ready").contains("ready"));
+        let started = Instant::now();
+        pane.write("0123456789 abcdef\n".repeat(20_000).as_bytes()).expect("write");
+        pane.write(b"more").expect("write");
+        assert!(started.elapsed() < Duration::from_millis(500), "typing waited {:?}", started.elapsed());
+        thread::sleep(Duration::from_millis(300));
+        assert!(!pane.took_all());
+        drop(pane);
+        assert!(started.elapsed() < TIMEOUT, "closing waited for the program to read");
+    }
+
+    /// What is typed arrives whole and in order, however long.
+    #[test]
+    #[cfg(unix)]
+    fn a_long_paste_reaches_a_program_that_reads() {
+        let (pane, seen) = open(&shell("stty raw -echo; printf ready; head -c 200000 | cksum; printf end"), 80, 24);
+        assert!(wait_for(&seen, "ready").contains("ready"));
+        let pasted: Vec<u8> = (0..200_000u32).map(|index| b'a' + (index % 23) as u8).collect();
+        for piece in pasted.chunks(70_000) {
+            pane.write(piece).expect("write");
+        }
+        let text = wait_for(&seen, "end");
+        let direct = std::process::Command::new("sh")
+            .args(["-c", "awk 'BEGIN { for (i = 0; i < 200000; i++) printf \"%c\", 97 + i % 23 }' | cksum"])
+            .output()
+            .expect("cksum");
+        let sum = String::from_utf8(direct.stdout).expect("text");
+        assert!(text.contains(sum.trim()), "{text:?} should hold {sum:?}");
+        assert!(pane.took_all());
+    }
+
     #[test]
     #[cfg(unix)]
     fn resize_reaches_the_program() {
-        let (mut pane, seen) = open(&shell("read go; stty size"), 80, 24);
+        let (pane, seen) = open(&shell("read go; stty size"), 80, 24);
         pane.resize(100, 30).expect("resize");
         pane.write(b"\r").expect("write");
         let text = wait_for(&seen, "30 100");
@@ -331,7 +405,7 @@ mod tests {
             env_remove: Vec::new(),
             directory: None,
         };
-        let (mut pane, seen) = open(&command, 80, 24);
+        let (pane, seen) = open(&command, 80, 24);
         // ConPTY first asks where the cursor is and holds the output until a terminal
         // answers; in the app, xterm.js answers by itself.
         let query = wait_for(&seen, "\x1b[6n");

@@ -113,8 +113,8 @@ impl Terminals {
         true
     }
 
-    pub fn write(&mut self, session: &SessionKey, data: &str) -> Result<(), String> {
-        let terminal = self.running.get_mut(session).ok_or("the terminal has ended: restart it")?;
+    pub fn write(&self, session: &SessionKey, data: &str) -> Result<(), String> {
+        let terminal = self.running.get(session).ok_or("the terminal has ended: restart it")?;
         terminal.pane.write(data.as_bytes()).map_err(|error| format!("the terminal did not get what was typed: {error}"))
     }
 

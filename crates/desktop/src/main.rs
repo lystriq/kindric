@@ -1800,8 +1800,8 @@ fn trace(shared: State<'_, Shared>, what: String, ms: f64) {
 
 #[tauri::command]
 fn write_input(shared: State<'_, Shared>, pane: PaneId, data: String) -> Result<(), String> {
-    let mut workspace = shared.workspace();
-    let (_, attached, _) = workspace.attached.get_mut(&pane).ok_or("no session in this pane")?;
+    let workspace = shared.workspace();
+    let (_, attached, _) = workspace.attached.get(&pane).ok_or("no session in this pane")?;
     attached.write(data.as_bytes()).map_err(|error| error.to_string())
 }
 
@@ -2619,8 +2619,8 @@ fn end_helper(app: &AppHandle, generation: u64) {
 
 #[tauri::command]
 fn helper_input(shared: State<'_, Shared>, data: String) -> Result<(), String> {
-    let mut helper = shared.helper();
-    let running = helper.running.as_mut().ok_or("Claude Code is not running in this window")?;
+    let helper = shared.helper();
+    let running = helper.running.as_ref().ok_or("Claude Code is not running in this window")?;
     running.write(data.as_bytes()).map_err(|error| error.to_string())
 }
 

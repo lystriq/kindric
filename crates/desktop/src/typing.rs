@@ -56,7 +56,7 @@ fn wait_for_prompt(output: &Mutex<Vec<u8>>, longest: Duration) -> bool {
 /// Attaches with `command`, types `text` then Enter, and detaches. Blocks for a few seconds.
 pub fn type_into(command: &AttachCommand, text: &str, timings: &Timings) -> io::Result<()> {
     let output = Arc::new(Mutex::new(Vec::new()));
-    let mut pane = {
+    let pane = {
         let output = Arc::clone(&output);
         Pane::open(
             command,
@@ -71,6 +71,9 @@ pub fn type_into(command: &AttachCommand, text: &str, timings: &Timings) -> io::
     thread::sleep(timings.enter);
     pane.write(b"\r")?;
     thread::sleep(timings.settle);
+    if !pane.took_all() {
+        return Err(io::Error::other("the session does not read what is typed: open it to see why"));
+    }
     Ok(())
 }
 
@@ -90,6 +93,21 @@ mod tests {
         assert!(!wait_for_prompt(&output, Duration::ZERO));
         output.lock().unwrap().extend_from_slice(b"\x1b[?2004h");
         assert!(wait_for_prompt(&output, Duration::ZERO));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_does_not_read_is_an_error_and_not_an_endless_wait() {
+        let command = AttachCommand {
+            program: "sh".into(),
+            args: vec!["-c".into(), "printf '\\033[?2004h'; sleep 30".into()],
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            directory: None,
+        };
+        let fast = Timings { ready: Duration::from_secs(5), enter: Duration::from_millis(50), settle: Duration::from_millis(200) };
+        let error = type_into(&command, &"a line\n".repeat(20_000), &fast).unwrap_err().to_string();
+        assert!(error.contains("does not read"), "{error}");
     }
 
     /// A program that turns bracketed paste on, then keeps what it reads in a file: the text
