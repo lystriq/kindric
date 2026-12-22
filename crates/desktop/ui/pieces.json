@@ -27,7 +27,7 @@
     "directory": { "selector": ".control-directory", "what": "the folder of the project, beside its name" },
     "new-session": { "selector": ".control-actions .new-session", "what": "the \"+ new session\" button" },
     "prompt-all": { "selector": ".control-actions .prompt-all-toggle", "what": "the \"prompt all\" button" },
-    "figures": { "selector": ".control-figures", "what": "what the project's sessions changed, its worktrees and its artifacts" }
+    "figures": { "selector": ".control-figures", "what": "what the project's sessions changed and its worktrees" }
   },
   "overview-row": {
     "name": { "selector": ".row-name", "what": "the session's name" },
@@ -36,8 +36,6 @@
     "messages": { "selector": ".row-badge.messages", "what": "its unread messages" },
     "files": { "selector": ".row-badge.files", "what": "the files it changed" },
     "keeps": { "selector": ".row-badge.keeps", "what": "\"keeps working meanwhile\", beside a question" },
-    "kept": { "selector": ".row-kept", "what": "the files it kept for the user" },
-    "thumbnail": { "selector": ".row-thumb", "what": "the small picture of the last image it kept" },
     "context": { "selector": ".row-ctx", "what": "how full its context is" },
     "account": { "selector": ".row-account", "what": "its account" },
     "task": { "selector": ".row-task", "what": "the line under the row: the task in progress" }

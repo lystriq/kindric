@@ -3,6 +3,8 @@
 //!
 //! `--choice "<label>"` offers an answer; `--why "<reason>"` and `--image <file>` after it are its
 //! own. An `--image` before the first `--choice` goes with the question.
+//!
+//! `kindric show` takes `--image` alone (decision 878).
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -10,6 +12,8 @@ use std::path::PathBuf;
 /// How many answers a question offers: one is no choice, and more do not read at a glance.
 const FEWEST: usize = 2;
 const MOST: usize = 4;
+/// The most images `kindric show` puts side by side.
+const MOST_SHOWN: usize = 4;
 /// A label is a button: what explains it goes in `--why`.
 const LONGEST_LABEL: usize = 60;
 
@@ -56,6 +60,21 @@ pub fn parse(words: &[&str]) -> Result<Options, String> {
     Ok(options)
 }
 
+/// The images written after the words of `kindric show`.
+pub fn parse_shown(words: &[&str]) -> Result<Vec<PathBuf>, String> {
+    let images = words.chunks(2).map(|pair| match pair {
+        ["--image", file] if !file.trim().is_empty() => Ok(PathBuf::from(file.trim())),
+        ["--image", ..] => Err("--image needs a file after it".to_string()),
+        [name, ..] => Err(format!("{name:?} is not an option of kindric show: --image is")),
+        [] => Err("--image needs a file after it".to_string()),
+    });
+    let images = images.collect::<Result<Vec<PathBuf>, String>>()?;
+    if images.is_empty() || images.len() > MOST_SHOWN {
+        return Err(format!("{} --image given: show 1 to {MOST_SHOWN}", images.len()));
+    }
+    Ok(images)
+}
+
 fn label(value: &str) -> Result<String, String> {
     if value.chars().count() > LONGEST_LABEL || value.contains('\n') {
         return Err(format!("a --choice is the text of a button, {LONGEST_LABEL} characters at most on one line: put the reason in --why"));
@@ -86,6 +105,23 @@ mod tests {
         };
         assert_eq!(parse(&words), Ok(expected));
         assert_eq!(parse(&[]), Ok(Options::default()), "a question and its context alone, as before");
+    }
+
+    #[test]
+    fn show_takes_one_to_four_images_and_nothing_else() {
+        assert_eq!(parse_shown(&["--image", "a.png", "--image", " b.png "]), Ok(vec!["a.png".into(), "b.png".into()]));
+        let five = ["--image", "a.png"].repeat(5);
+        for (words, reason) in [
+            (&[][..], "0 --image given: show 1 to 4"),
+            (&five, "5 --image given"),
+            (&["--image"], "needs a file"),
+            (&["--image", " "], "needs a file"),
+            (&["--choice", "a"], "not an option of kindric show"),
+            (&["a.png"], "not an option of kindric show"),
+        ] {
+            let error = parse_shown(words).unwrap_err();
+            assert!(error.contains(reason), "{words:?}: {error}");
+        }
     }
 
     #[test]

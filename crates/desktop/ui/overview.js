@@ -12,12 +12,7 @@ import {
   changedOf,
   choicesAnswer,
   contextLevel,
-  extensionOf,
   figureText,
-  groupNote,
-  keptLabel,
-  keptText,
-  keptTime,
   leftText,
   lineOf,
   nextAsking,
@@ -34,7 +29,7 @@ import {
   tasksBadge,
   underLine,
 } from "./overview-board.js";
-import { KEYS_QUIET_MS, UNDO_SECONDS, askedLine, canSetAside, choiceOfKey, handledOf, nextRound, offeredBy, offeredByKey, queueOf, saidOf } from "./queue-board.js";
+import { KEYS_QUIET_MS, UNDO_SECONDS, askedLine, canSetAside, choiceOfKey, handledOf, isShown, nextInMiddle, nextRound, offeredBy, offeredByKey, queueOf, saidOf } from "./queue-board.js";
 import { Press } from "./press.js";
 
 function element(tag, className, text) {
@@ -86,16 +81,14 @@ export class Overview {
   // `onOpen(row)` opens the session of a row. `onAnswer(request, answer)` answers a permission or
   // a question of AskUserQuestion; `onType(row, request, text)` types the answer to a `kindric ask`
   // into the session. Both return promises that fail with what to tell the user.
-  // `onArtifacts(row, project)` opens what a session kept in its pane, or the artifacts window of
-  // a project (a folder, null for "other"); `thumbnailOf(artifact)` gives the address of an image kept, or null.
   // `onNewSession(project)` starts a session in a project (null: the form); `onAddProject()`.
   // `onPrompt(row, text)` types a prompt into a session, a promise that fails with what to say.
-  // `onDetail(row)` reads the detail of a session (`session_detail`); `onOpenFile(file)` opens a
-  // file it kept with the system's app. `onProjectFigures(tab)` reads what a project's head
+  // `onDetail(row)` reads the detail of a session (`session_detail`);
+  // `onProjectFigures(tab)` reads what a project's head
   // counts (`project_figures`); `onChanges(row)` and `onWorktrees(tab)` open their windows.
-  // `onSetAside(request)` removes a request no hook waits for (« not a question »). `images`
+  // `onSetAside(request)` removes a request no hook waits for (« not a question », or « seen »). `images`
   // (request-images.js) holds the images of the requests; `onShowImage(url, alt)` shows one large.
-  constructor(section, { onOpen, onAnswer, onType, onPrompt, onDetail, onOpenFile, onProjectFigures, onChanges, onWorktrees, onArtifacts, thumbnailOf, onNewSession, onAddProject, onSetInAll, onSetup, onSetAside, images, onShowImage }) {
+  constructor(section, { onOpen, onAnswer, onType, onPrompt, onDetail, onProjectFigures, onChanges, onWorktrees, onNewSession, onAddProject, onSetInAll, onSetup, onSetAside, images, onShowImage }) {
     this.section = section;
     this.onSetAside = onSetAside;
     this.images = images;
@@ -129,21 +122,21 @@ export class Overview {
     this.onType = onType;
     this.onPrompt = onPrompt;
     this.onDetail = onDetail;
-    this.onOpenFile = onOpenFile;
     // The detail of the session picked: its id, then what `session_detail` gave or the error.
     this.detail = null;
     this.detailTimer = null;
-    this.onArtifacts = onArtifacts;
-    this.thumbnailOf = thumbnailOf;
     this.onNewSession = onNewSession;
     this.onAddProject = onAddProject;
     this.onSetInAll = onSetInAll;
-    // Session id → the files it kept for the user, not yet seen, oldest first (346).
+    // For the chips and the side column, not for this page (decision 877): session id → the files it
+    // kept for the user, not yet seen, oldest first (346).
     this.artifacts = new Map();
     this.seenArtifacts = JSON.stringify([[], {}]);
     this.keptCounts = {};
-    // What `control_figures` read last: limits by account, context and files kept by session.
-    this.figures = { usages: [], contexts: {}, kept: {}, providers: {} };
+    // Session id → what it shows (`kindric show`): apart from the requests, nothing waits for it.
+    this.shows = new Map();
+    // What `control_figures` read last: limits by account, context by session.
+    this.figures = { usages: [], contexts: {}, providers: {} };
     this.seenFigures = "";
     this.main = element("div", "control-main");
     section.append(this.main);
@@ -195,11 +188,6 @@ export class Overview {
     return this.artifacts.get(sessionId) ?? [];
   }
 
-  // The files the detail shows, whose thumbnails must stay.
-  keptShown() {
-    return this.detail?.data?.kept ?? [];
-  }
-
   // What `control_figures` returned. Returns whether it changed.
   setFigures(figures) {
     const seen = JSON.stringify(figures);
@@ -215,7 +203,8 @@ export class Overview {
     const seen = JSON.stringify(requests);
     if (seen === this.seen) return false;
     this.seen = seen;
-    this.requests = requestsBySession(requests);
+    this.requests = requestsBySession(requests.filter((request) => !isShown(request)));
+    this.shows = requestsBySession(requests.filter(isShown));
     const ids = new Set(requests.map((request) => request.id));
     const kept = (key) => ids.has(key.split("/")[0]);
     this.images.keepOnly(ids);
@@ -229,13 +218,15 @@ export class Overview {
     return true;
   }
 
-  // What waits for an answer in `rows`, in the order it comes: neither held for z nor being sent.
+  // What waits for an answer in `rows`, in the order it comes, then what is only shown: neither held
+  // for z nor being sent.
   queueIn(rows) {
     const shown = new Set(rows.map((row) => row.session_id));
-    const waiting = [...this.requests.values()]
-      .flat()
-      .filter((request) => shown.has(request.session_id) && !this.held.has(request.id) && this.sending.get(request.id) !== "sending…");
-    return queueOf(waiting, this.later);
+    const waiting = (bySession) =>
+      [...bySession.values()]
+        .flat()
+        .filter((request) => shown.has(request.session_id) && !this.held.has(request.id) && this.sending.get(request.id) !== "sending…");
+    return [...queueOf(waiting(this.requests), this.later), ...queueOf(waiting(this.shows), this.later)];
   }
 
   setSetup(count, key) {
@@ -271,9 +262,9 @@ export class Overview {
   }
 
   // The field of the request in the middle if it has one, else the page. The page too when the
-  // request offers answers: a digit marks one instead of being typed.
+  // request offers answers or only shows something: its keys then act instead of being typed.
   focusStage() {
-    const field = this.main.querySelector(".control-stage:not(:has(.offers)) .request-field");
+    const field = this.main.querySelector(".control-stage:not(:has(.offers, .shown-images)) .request-field");
     if (field) field.focus();
     else this.section.focus();
   }
@@ -370,18 +361,16 @@ export class Overview {
     }
     if (tab) actions.append(this.headFigures(tab, mine));
     const queue = this.queueIn(mine);
-    this.round = nextRound(this.round, this.queueIn(view.loaded ? rows : []));
-    // The request of the row picked, else the one already shown while it waits, else the oldest.
-    const picked = this.selected ? queue.find((request) => request.session_id === this.selected) : null;
-    const kept = this.shownId ? queue.find((request) => request.id === this.shownId) : null;
-    const current = picked ?? kept ?? queue[0] ?? null;
+    const asked = queue.filter((request) => !isShown(request));
+    this.round = nextRound(this.round, this.queueIn(view.loaded ? rows : []).filter((request) => !isShown(request)));
+    const current = nextInMiddle(queue, { picked: this.selected, current: this.shownId, writing: Boolean(this.drafts.get(this.shownId)) });
     if (this.shownId && current?.id !== this.shownId && !this.movedByUser) this.quietUntil = Date.now() + KEYS_QUIET_MS.changed;
     this.movedByUser = false;
     this.shownId = current?.id ?? null;
     const currentRow = current ? rows.find((row) => row.session_id === current.session_id) ?? null : null;
     this.current = currentRow ? current : null;
     this.followStage(currentRow?.session_id ?? null);
-    head.append(title, this.limitsLine(rows, accounts), this.projectsLine(rows, tabs), this.current ? this.progress(queue, mine) : this.summary(mine), actions);
+    head.append(title, this.limitsLine(rows, accounts), this.projectsLine(rows, tabs), this.current && asked.length > 0 ? this.progress(asked, mine) : this.summary(mine), actions);
     if (this.promptAll && targets.length > 0) head.append(this.promptAllBox(targets));
     const body = element("div", "control-body");
     if (!view.loaded) {
@@ -399,9 +388,11 @@ export class Overview {
     const hint = element(
       "footer",
       "overview-hint",
-      this.current
-        ? "⏎ answers · x not a question · l later · z takes an answer back · a allows · d denies · o opens the session · ↑ ↓ picks a session · esc back"
-        : "↑ ↓ picks a session · ⏎ types in its field · o opens it in a pane · esc back",
+      this.current && isShown(this.current)
+        ? "x seen · ⏎ writes to the session · l later · z takes it back · o opens the session · ↑ ↓ picks a session · esc back"
+        : this.current
+          ? "⏎ answers · x not a question · l later · z takes an answer back · a allows · d denies · o opens the session · ↑ ↓ picks a session · esc back"
+          : "↑ ↓ picks a session · ⏎ types in its field · o opens it in a pane · esc back",
     );
     const setup = this.setup.count > 0 ? [button("control-setup", `${figureText(this.setup.count, "thing", "things")} left to set up · ${this.setup.key} shows ${this.setup.count === 1 ? "it" : "them"}`, () => this.onSetup())] : [];
     const toast = this.toast();
@@ -446,9 +437,6 @@ export class Overview {
     who.append(element("h4", "stage-title", "last steps"), steps);
     const facts = element("div", "stage-facts");
     if ((row.changed ?? 0) > 0 && row.short_id) facts.append(button("stage-fact link", `${figureText(row.changed, "file", "files")} changed`, () => this.onChanges(row)));
-    const kept = detail?.data?.kept ?? [];
-    if (kept.length === 1) facts.append(button("stage-fact link", `1 kept: ${kept[0].name}`, () => this.onOpenFile(kept[0])));
-    else if (kept.length > 1) facts.append(element("span", "stage-fact", `${kept.length} kept`));
     const percent = this.figures.contexts?.[row.session_id];
     if (percent !== undefined) facts.append(element("span", `stage-fact ctx-${contextLevel(percent)}`, `context ${Math.round(percent)}%`));
     who.append(facts);
@@ -457,9 +445,10 @@ export class Overview {
 
   stageAsk(request, row, queue, rows) {
     const ask = element("div", `stage-ask request is-${request.kind}`);
-    ask.append(element("p", "stage-ago", `asked ${ageText(request.asked_at, Date.now() / 1000)}`));
+    ask.append(element("p", "stage-ago", `${isShown(request) ? "shown" : "asked"} ${ageText(request.asked_at, Date.now() / 1000)}`));
     if (request.kind === "permission") this.stagePermission(ask, request);
     else if (request.kind === "question") this.question(ask, request);
+    else if (isShown(request)) this.stageShown(ask, request);
     else this.stageQuestion(ask, request);
     const sending = this.sending.get(request.id);
     if (sending) ask.append(element("p", "request-note error", sending));
@@ -494,6 +483,22 @@ export class Overview {
     });
     block.append(box);
     this.answerField(block, request, `or something else… (${offered.length + 1})`, send);
+  }
+
+  // What a session shows (`kindric show`, decision 878): the images, « seen », which sends nothing to
+  // the session, and a field to write to it.
+  stageShown(block, request) {
+    block.append(element("p", "request-question", request.text));
+    const images = element("div", request.images.length > 1 ? "shown-images several" : "shown-images");
+    images.append(...request.images.map((name) => this.picture(request, name, request.text)));
+    const seen = element("div", "request-actions");
+    seen.append(this.keyButton("seen", "x", () => this.setSeen(request), "primary"));
+    block.append(images, seen);
+    this.answerField(block, request, "write to the session about it…", (words) => this.typeOffered(request, words));
+  }
+
+  setSeen(request) {
+    this.hold(request, "", () => this.onSetAside(request), "seen, from ");
   }
 
   // An image of a request; a click shows it large and answers nothing.
@@ -601,17 +606,18 @@ export class Overview {
     if (!last) return null;
     const box = element("div", "control-toast");
     const said = element("span", "toast-said");
-    said.append(document.createTextNode("sent to "), element("strong", "", last.label), document.createTextNode(last.said ? `: ${last.said}` : ""));
+    said.append(document.createTextNode(last.before), element("strong", "", last.label), document.createTextNode(last.said ? `: ${last.said}` : ""));
     box.append(said, this.keyButton("take it back", "z", () => this.takeBack()));
     return box;
   }
 
   // An answer leaves after UNDO_SECONDS, unless z takes it back; the next request shows at once.
   // A request settled meanwhile (answered in its session) is not answered again.
-  hold(request, said, deliver) {
+  // The line that takes it back says `before`, the session, then `said`.
+  hold(request, said, deliver, before = "sent to ") {
     const row = this.last?.rows.find((each) => each.session_id === request.session_id);
     const timer = setTimeout(() => this.release(request.id), UNDO_SECONDS * 1000);
-    this.held.set(request.id, { request, label: row?.label ?? "the session", said, timer, deliver });
+    this.held.set(request.id, { request, label: row?.label ?? "the session", said, before, timer, deliver });
     this.movedByUser = true;
     this.quietUntil = Date.now() + KEYS_QUIET_MS.sent;
     this.redraw();
@@ -624,7 +630,8 @@ export class Overview {
     if (!entry) return;
     clearTimeout(entry.timer);
     this.held.delete(id);
-    const still = (this.requests.get(entry.request.session_id) ?? []).some((each) => each.id === id);
+    const { session_id: session } = entry.request;
+    const still = [...(this.requests.get(session) ?? []), ...(this.shows.get(session) ?? [])].some((each) => each.id === id);
     if (still) this.send(entry.request, entry.deliver);
     else this.redraw();
   }
@@ -705,7 +712,7 @@ export class Overview {
       try {
         data = await this.onProjectFigures(tab);
       } catch {
-        // The head then shows no worktrees nor artifacts: nothing else depends on them.
+        // The head then shows no worktrees: nothing else depends on them.
         data = null;
       }
       if (this.projectFigures?.tabId !== tab.id) return;
@@ -717,7 +724,7 @@ export class Overview {
     this.projectTimer = setInterval(read, PROJECT_EVERY);
   }
 
-  // "4 files changed", "3 worktrees", "12 artifacts [2 new]" on the right of the project's head;
+  // "4 files changed", "3 worktrees" on the right of the project's head;
   // each opens its window, none when its count is 0.
   headFigures(tab, rows) {
     const box = element("div", "control-figures");
@@ -734,13 +741,6 @@ export class Overview {
       worktrees.disabled = data.worktrees === 0;
       box.append(worktrees);
     }
-    if (data) {
-      const fresh = rows.reduce((sum, row) => sum + this.artifactsOf(row.session_id).length, 0);
-      const artifacts = button("control-figure", figureText(data.artifacts, "artifact", "artifacts"), () => this.onArtifacts({ tab: tab.id }, tab.directory));
-      if (fresh > 0) artifacts.append(element("span", "figure-new", `${fresh} new`));
-      artifacts.disabled = data.artifacts === 0 && fresh === 0;
-      box.append(artifacts);
-    }
     return box;
   }
 
@@ -751,12 +751,6 @@ export class Overview {
       if (counts[group.id] === 0 && group.id !== "need") continue;
       const item = element("span", `overview-count is-${group.id}`);
       item.append(element("strong", "", `${counts[group.id]}`), document.createTextNode(` ${group.label}`));
-      line.append(item);
-    }
-    const fresh = rows.reduce((sum, row) => sum + this.artifactsOf(row.session_id).length, 0);
-    if (fresh > 0) {
-      const item = element("span", "overview-count is-kept");
-      item.append(element("strong", "", `${fresh}`), document.createTextNode(fresh === 1 ? " new artifact" : " new artifacts"));
       line.append(item);
     }
     return line;
@@ -774,9 +768,8 @@ export class Overview {
       heading.append(button("control-group-name", `${group.tab.name} ›`, () => this.show(group.tab.id)));
       // The whole project, those that need you included.
       const mine = rows.filter((row) => row.tab === group.tab.id);
-      const fresh = mine.reduce((sum, row) => sum + this.artifactsOf(row.session_id).length, 0);
-      const note = groupNote(changedOf(mine).total, fresh);
-      if (note) heading.append(element("span", "control-group-note", note));
+      const { total } = changedOf(mine);
+      if (total > 0) heading.append(element("span", "control-group-note", figureText(total, "file changed", "files changed")));
       body.append(heading, ...group.rows.map((row) => this.row(row, group.tab, false)));
     }
   }
@@ -790,7 +783,7 @@ export class Overview {
     return [...this.main.querySelectorAll(".control-row")].map((row) => row.dataset.session);
   }
 
-  // A session: its name, what it does, what it kept, its context and account, then what it asks.
+  // A session: its name, what it does, its context and account, then what it asks.
   // `withProject`: in "needs you", where it comes from.
   row(row, tab, withProject) {
     const id = standing(row, this.requests);
@@ -817,14 +810,14 @@ export class Overview {
     }
     // A question taken from its reply came with the end of its turn: it does not work meanwhile.
     if ((this.requests.get(row.session_id) ?? []).some((request) => request.kind === "ask" && !request.from_reply)) what.append(element("span", "row-badge keeps", "keeps working meanwhile"));
-    line.append(element("span", "dot"), element("span", "row-name", row.label), what, this.kept(row, tab), this.context(row), element("span", "row-account", row.account));
+    line.append(element("span", "dot"), element("span", "row-name", row.label), what, this.context(row), element("span", "row-account", row.account));
     article.append(line);
     const under = underLine(row, this.requests);
     if (under) article.append(element("p", "row-task", `▸ ${under}`));
     // Its requests are answered in the middle, one at a time (741).
     if (this.current?.session_id === row.session_id) {
       article.classList.add("current");
-      what.append(element("span", "row-badge current", "answering now"));
+      what.append(element("span", "row-badge current", isShown(this.current) ? "shown above" : "answering now"));
     }
     if (row.session_id === this.selected) article.append(this.detailBox(row));
     if (row.session_id === this.selected && canPrompt(row)) article.append(this.promptBox(row));
@@ -867,7 +860,7 @@ export class Overview {
     if (JSON.stringify(this.detail) !== before) this.redraw();
   }
 
-  // Where the session is (its last steps) and what it made (the files it kept for the user).
+  // Where the session is: its task list and its last steps.
   detailBox(row) {
     const box = element("div", "row-detail");
     box.onclick = (event) => event.stopPropagation();
@@ -882,15 +875,8 @@ export class Overview {
     else if (detail.data.steps.length === 0) lines.append(element("li", "step is-note", "nothing to show yet"));
     else for (const step of detail.data.steps) lines.append(element("li", `step is-${step.kind}`, `${STEP_MARKS[step.kind] ?? ""} ${step.text}`));
     screen.append(lines);
-    const kept = element("section", "detail-kept");
-    kept.append(element("h3", "detail-title", "kept by this session"));
-    const files = detail?.data?.kept ?? [];
-    if (files.length === 0) kept.append(element("p", "step is-note", detail?.data ? "nothing kept yet" : ""));
-    const fresh = this.artifactsOf(row.session_id);
-    const isFresh = (file) => fresh.some((each) => each.name === file.name && (each.group ?? null) === (file.group ?? null) && (each.project ?? null) === (file.project ?? null));
-    for (const file of files) kept.append(this.keptFile(file, isFresh(file), now));
     if (row.tasks) box.append(this.taskList(row.tasks));
-    box.append(screen, kept);
+    box.append(screen);
     return box;
   }
 
@@ -907,23 +893,6 @@ export class Overview {
     }
     section.append(list);
     return section;
-  }
-
-  keptFile(file, fresh, now) {
-    const item = button(fresh ? "detail-file fresh" : "detail-file", "", () => this.onOpenFile(file));
-    item.title = `open ${file.name}`;
-    const badge = element("span", "detail-badge", extensionOf(file.name));
-    if (file.image) {
-      const thumb = element("img", "detail-thumb");
-      thumb.alt = "";
-      this.thumbnailOf(file).then((url) => {
-        if (!url) return;
-        thumb.src = url;
-        badge.replaceChildren(thumb);
-      });
-    }
-    item.append(badge, element("span", "detail-name", file.name), element("span", "detail-time", keptTime(file.kept_at, now)));
-    return item;
   }
 
   // The field of the row picked: what is typed goes to the session as the user's message.
@@ -1003,34 +972,6 @@ export class Overview {
     if (this.promptAll) this.promptAll.confirm = false;
     this.promptNotes.set("all", sentText(results));
     this.redraw();
-  }
-
-  // "3 kept · 2 new": a click opens the session on its artifacts; the latest new image
-  // beside it (346).
-  kept(row, tab) {
-    const fresh = this.artifactsOf(row.session_id);
-    const total = this.figures.kept?.[row.session_id] ?? 0;
-    const label = keptLabel(total, fresh.length);
-    const box = element("span", fresh.length > 0 ? "row-kept fresh" : total > 0 ? "row-kept" : "row-kept none", label);
-    if (fresh.length === 0 && total === 0) return box;
-    if (fresh.length > 0) box.title = keptText(fresh);
-    const image = [...fresh].reverse().find((artifact) => artifact.image);
-    if (image) {
-      const thumb = element("img", "row-thumb");
-      thumb.alt = image.name;
-      thumb.hidden = true;
-      this.thumbnailOf(image).then((url) => {
-        if (!url) return;
-        thumb.src = url;
-        thumb.hidden = false;
-      });
-      box.prepend(thumb);
-    }
-    box.onclick = (event) => {
-      event.stopPropagation();
-      this.onArtifacts(row, fresh[0]?.project ?? tab?.directory ?? null);
-    };
-    return box;
   }
 
   // How full its context is; the class says how much (ctx-low, ctx-mid, ctx-high, ctx-none), the
@@ -1136,6 +1077,10 @@ export class Overview {
         this.answer(request, { kind: event.key === "a" ? "allow" : "deny" });
         return true;
       case "x":
+        if (isShown(request)) {
+          this.setSeen(request);
+          return true;
+        }
         if (!canSetAside(request)) return false;
         this.setAside(request);
         return true;

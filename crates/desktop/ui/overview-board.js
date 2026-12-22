@@ -92,14 +92,6 @@ export function projectView(rows, tabId, requests = new Map()) {
   return urgentFirst(rows.filter((row) => row.tab === tabId), requests);
 }
 
-// What a row says of the files its session kept for the user: `kept` in all, `fresh` of them not
-// seen yet. The new ones are noted apart, so for a moment they can outnumber the others.
-export function keptLabel(kept, fresh) {
-  const total = Math.max(kept, fresh);
-  if (total === 0) return "nothing kept";
-  return fresh > 0 ? `${total} kept · ${fresh} new` : `${total} kept`;
-}
-
 // From this share of its five hours, an account's card is framed (mockup C2).
 export const HOT_PERCENT = 80;
 
@@ -176,15 +168,6 @@ export function changedOf(rows) {
   return { total: changing.reduce((sum, row) => sum + row.changed, 0), sessions: changing };
 }
 
-// What a project's group says on the right in "all": files changed and new artifacts, each only
-// when there are some.
-export function groupNote(changed, fresh) {
-  const parts = [];
-  if (changed > 0) parts.push(figureText(changed, "file changed", "files changed"));
-  if (fresh > 0) parts.push(figureText(fresh, "new artifact", "new artifacts"));
-  return parts.join(" · ");
-}
-
 // How long ago `seconds` (Unix) was, at `now` (Unix seconds): "now", "20 s ago", "4 min ago",
 // "2 h ago", "3 d ago".
 export function ageText(seconds, now) {
@@ -195,24 +178,6 @@ export function ageText(seconds, now) {
   if (age < 3600) return `${Math.floor(age / 60)} min ago`;
   if (age < 86400) return `${Math.floor(age / 3600)} h ago`;
   return `${Math.floor(age / 86400)} d ago`;
-}
-
-const twoDigits = (number) => `${number}`.padStart(2, "0");
-
-// When a file was kept, at `now` (both Unix seconds), in the user's time: "now" within a minute,
-// "14:02" the same day, else "16/11/2026" as the artifacts window writes dates.
-export function keptTime(seconds, now) {
-  if (now - seconds < 60) return "now";
-  const kept = new Date(seconds * 1000);
-  const today = new Date(now * 1000);
-  if (kept.toDateString() === today.toDateString()) return `${twoDigits(kept.getHours())}:${twoDigits(kept.getMinutes())}`;
-  return `${twoDigits(kept.getDate())}/${twoDigits(kept.getMonth() + 1)}/${kept.getFullYear()}`;
-}
-
-// "png" for "logo.png"; "file" without an extension.
-export function extensionOf(name) {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "file";
 }
 
 // How a context bar is coloured.
@@ -237,14 +202,6 @@ export function requestsBySession(requests) {
     bySession.get(request.session_id).push(request);
   }
   return bySession;
-}
-
-// The line of a card for the files its session kept for the user, not yet seen: the latest
-// first, `most` names at most, then how many more.
-export function keptText(artifacts, most = 3) {
-  const names = artifacts.map((artifact) => artifact.name).reverse();
-  const shown = names.slice(0, most).join(", ");
-  return names.length > most ? `kept ${shown} +${names.length - most}` : `kept ${shown}`;
 }
 
 // How many sessions are in each group of the summary.

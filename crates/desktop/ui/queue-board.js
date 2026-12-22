@@ -68,7 +68,22 @@ export function askedLine(request) {
     const first = Array.isArray(request.questions) ? request.questions[0] : null;
     return first?.question ?? "asks a question";
   }
+  if (request.kind === "show") return `shows ${request.text}`;
   return request.question ?? "";
+}
+
+// Whether `request` only shows the user something (`kindric show`, decision 878): nothing waits.
+export function isShown(request) {
+  return request.kind === "show";
+}
+
+// The request to put in the middle, of `queue` (what is shown after what is asked): `picked` with
+// its row, else the one there (`current`) while it waits, else the first. What is shown leaves the
+// middle to a question, unless the user is writing about it (`writing`).
+export function nextInMiddle(queue, { picked = null, current = null, writing = false } = {}) {
+  const there = queue.find((request) => request.id === current);
+  const stays = there && (!isShown(there) || writing || queue.every(isShown));
+  return (picked && queue.find((request) => request.session_id === picked)) ?? (stays ? there : null) ?? queue[0] ?? null;
 }
 
 // Whether « not a question » may set `request` aside: only one no hook waits for (a question taken

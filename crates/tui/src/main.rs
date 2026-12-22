@@ -26,7 +26,7 @@ use ratatui::layout::Rect;
 use crate::app::{App, Flow};
 use crate::pane::PaneKey;
 
-const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | rule check [<folder>] | flow-service | flow-hook | flow-shell -c <command> | flow-helper <blueprint> <account> | flow-check <file> | overview-start | manage-start | ask <question> <context> [--image <file>] [--choice <label> [--why <reason>] [--image <file>]]... | away done <session id> | away blocked <session id> <what you need> | --version]";
+const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | rule check [<folder>] | flow-service | flow-hook | flow-shell -c <command> | flow-helper <blueprint> <account> | flow-check <file> | overview-start | manage-start | ask <question> <context> [--image <file>] [--choice <label> [--why <reason>] [--image <file>]]... | show <text> --image <file>... | away done <session id> | away blocked <session id> <what you need> | --version]";
 
 pub enum AppEvent {
     Input(Event),
@@ -145,6 +145,7 @@ fn main() -> ExitCode {
             Ok(())
         },
         // Run by a session that needs the user to decide something: it goes on meanwhile.
+        ["show", text, options @ ..] => kindric_core::overview::run_show(text, options).map_err(io::Error::other),
         ["ask", question, context, options @ ..] => kindric_core::overview::run_ask(question, context, options).map_err(io::Error::other),
         // Run by a session told the user is away, once its task is done: it may stop again.
         ["away", "done", session] => kindric_core::away::default_root().and_then(|root| kindric_core::away::clear(&root, session)),

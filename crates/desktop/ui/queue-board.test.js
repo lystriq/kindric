@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askedLine, canSetAside, choiceOfKey, handledOf, nextRound, offeredBy, offeredByKey, queueOf, saidOf } from "./queue-board.js";
+import { askedLine, canSetAside, choiceOfKey, handledOf, isShown, nextInMiddle, nextRound, offeredBy, offeredByKey, queueOf, saidOf } from "./queue-board.js";
 
 const ask = (id, at, question = "Je fusionne ?") => ({ id, session_id: `s-${id}`, asked_at: at, kind: "ask", question, context: "c", from_reply: true });
 const permission = (id, at) => ({ id, session_id: `s-${id}`, asked_at: at, kind: "permission", tool: "Bash", input: { command: "cargo build", description: "Build" } });
@@ -79,4 +79,21 @@ test("a digit marks an answer offered, the one after the last goes to the field"
   assert.deepEqual(offeredByKey(request, "3"), { other: true });
   for (const key of ["0", "4", "x", "Enter"]) assert.equal(offeredByKey(request, key), null, key);
   assert.equal(offeredByKey(ask("b", 1), "1"), null);
+});
+
+test("what a session shows waits behind the questions, and leaves them the middle", () => {
+  const shown = (id, at) => ({ id, session_id: `s-${id}`, asked_at: at, kind: "show", text: "The new menu", images: [`${id}.0.png`] });
+  const [question, first, second] = [ask("q", 9), shown("a", 1), shown("b", 2)];
+  assert.deepEqual([isShown(first), isShown(question), canSetAside(first)], [true, false, false]);
+  assert.equal(askedLine(first), "shows The new menu");
+  assert.equal(offeredBy(first), null);
+  assert.equal(nextInMiddle([]), null);
+  assert.equal(nextInMiddle([question, first]), question);
+  assert.equal(nextInMiddle([first, second], { current: "b" }), second, "the one there stays among those shown");
+  assert.equal(nextInMiddle([question, first], { current: "a" }), question, "a question takes its place");
+  assert.equal(nextInMiddle([question, first], { current: "a", writing: true }), first, "not while the user writes");
+  assert.equal(nextInMiddle([question, first], { current: "q", picked: "s-a" }), first, "the row picked decides");
+  assert.equal(nextInMiddle([question, first], { picked: "s-none" }), question);
+  const other = ask("r", 1);
+  assert.equal(nextInMiddle([other, question], { current: "q" }), question, "a question there stays");
 });

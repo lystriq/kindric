@@ -399,29 +399,19 @@ struct ControlFigures {
     usages: Vec<accounts::AccountUsage>,
     /// Session id → percentage of its context window used.
     contexts: std::collections::BTreeMap<String, f64>,
-    /// Session id → files it kept for the user, in every project.
-    kept: std::collections::BTreeMap<String, usize>,
     /// Account → its provider and model, for the accounts whose model is not a Claude login.
     providers: std::collections::BTreeMap<String, String>,
     /// Codex or OpenCode account → its limits, none for one without; null while not known.
     limits: std::collections::BTreeMap<String, Option<Vec<account_limits::CardLimit>>>,
 }
 
-/// What the control center shows of the session picked: its last steps, when its transcript was
-/// last written, and the files it kept for the user.
+/// What the control center shows of the session picked: its last steps, and when its transcript was
+/// last written.
 #[derive(Serialize)]
 struct SessionDetail {
     steps: Vec<steps::Step>,
     /// Unix seconds; None when the transcript cannot be found.
     written_at: Option<u64>,
-    kept: Vec<KeptByDetail>,
-}
-
-#[derive(Serialize)]
-struct KeptByDetail {
-    #[serde(flatten)]
-    file: origins::KeptFile,
-    image: bool,
 }
 
 fn flows_root() -> Result<PathBuf, String> {
@@ -551,13 +541,7 @@ fn session_detail(shared: State<'_, Shared>, account: String, session_id: String
     let implicit = implicit_default(&account)?;
     let account_dir = accounts::dir_of(&paths, &account, implicit);
     let (steps, written_at) = steps::of_agent(attach::agent_of(&account, implicit), &account_dir, &session_id, DETAIL_STEPS);
-    let data = mailbox::data_dir().map_err(|error| error.to_string())?;
-    let roots = every_artifacts_root(&data)?;
-    let kept = origins::kept_by(&roots, &session_id)
-        .into_iter()
-        .map(|file| KeptByDetail { image: images::is_image_name(&file.name), file })
-        .collect();
-    Ok(SessionDetail { steps, written_at, kept })
+    Ok(SessionDetail { steps, written_at })
 }
 
 /// Reads a few small files per account and per project, so off the window's thread.
@@ -565,8 +549,6 @@ fn session_detail(shared: State<'_, Shared>, account: String, session_id: String
 fn control_figures(shared: State<'_, Shared>, accounts: Vec<String>, sessions: Vec<accounts::SessionRef>) -> Result<ControlFigures, String> {
     let _span = shared.trace.span("control_figures");
     let paths = accounts::paths().map_err(|error| error.to_string())?;
-    let data = mailbox::data_dir().map_err(|error| error.to_string())?;
-    let roots: Vec<PathBuf> = every_artifacts_root(&data)?.into_iter().map(|(_, root)| root).collect();
     let now = unix_now()?;
     let limits = shared
         .account_limits
@@ -575,7 +557,6 @@ fn control_figures(shared: State<'_, Shared>, accounts: Vec<String>, sessions: V
         limits,
         usages: accounts::usages(&paths, &accounts, now),
         contexts: accounts::contexts(&paths, &sessions),
-        kept: origins::kept_for_user(&roots),
         providers: accounts::provider_labels(&paths, &accounts),
     })
 }
@@ -2347,7 +2328,7 @@ async fn answer_request(shared: State<'_, Shared>, session_id: String, id: Strin
     overview::answer(&overview_root()?, &session_id, &id, &answer).map_err(|error| error.to_string())
 }
 
-/// The bytes of an image of a `kindric ask`, its question's or a choice's.
+/// The bytes of an image of a `kindric ask` (its question's or a choice's) or of a `kindric show`.
 #[tauri::command(async)]
 fn request_image(session_id: String, id: String, name: String) -> Result<Response, String> {
     let path = overview::image_path(&overview_root()?, &session_id, &id, &name).map_err(|error| error.to_string())?;
@@ -2355,7 +2336,7 @@ fn request_image(session_id: String, id: String, name: String) -> Result<Respons
 }
 
 /// What the page types into the pane that shows the session for `text`, the user's answer to
-/// its `kindric ask`; `settle_request` once typed.
+/// its `kindric ask` or the words about its `kindric show`; `settle_request` once typed.
 #[tauri::command]
 fn answer_words(session_id: String, id: String, text: String) -> Result<String, String> {
     overview::typed_answer(&overview_root()?, &session_id, &id, &text)
@@ -2505,21 +2486,18 @@ async fn project_worktrees(shared: State<'_, Shared>, project: PathBuf) -> Resul
 struct ProjectFigures {
     /// The worktrees besides the main checkout; None outside a git repository or for "other".
     worktrees: Option<usize>,
-    /// The files kept for the user in the project.
-    artifacts: usize,
 }
 
-/// Asks git about each worktree and lists the project's artifacts, so off the window's thread.
+/// Asks git about each worktree, so off the window's thread.
 #[tauri::command]
 async fn project_figures(shared: State<'_, Shared>, project: Option<String>) -> Result<ProjectFigures, String> {
     let _span = shared.trace.span("project_figures");
     let sessions = session_folders(&shared);
-    let root = artifacts_root(project.as_deref(), None)?;
-    let counted = move || -> Result<ProjectFigures, String> {
+    let counted = move || {
         let worktrees = project.and_then(|project| worktrees::list(Path::new(&project), &sessions).ok()).map(|all| all.len().saturating_sub(1));
-        Ok(ProjectFigures { worktrees, artifacts: artifacts::list(&root, Kind::User)?.len() })
+        ProjectFigures { worktrees }
     };
-    tauri::async_runtime::spawn_blocking(counted).await.map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(counted).await.map_err(|error| error.to_string())
 }
 
 /// Removes a worktree of `project` and its branch if git finds it merged; never forced.

@@ -1225,6 +1225,47 @@ class AnswerFromTheControlCenter(Journey):
         wait_until("the choice typed into the session", lambda: prompts_of(session)[-1:] == [typed], timeout=30)
         self.answered()
 
+    def test_show_waits_behind_a_question_until_seen(self) -> None:
+        """What a session shows needs nobody: it is not counted, leaves the middle to a question, can be
+        written about, and « seen » makes it leave without a word to the session."""
+        driver = self.driver
+        carry_messages(driver)
+        driver.press(CONTROL, SHIFT, "0")
+        wait_until("the control center", lambda: not overview_hidden(driver))
+        wait_until("the session's row", lambda: texts(driver, "article.control-row .row-name") == ["asks"])
+        session = session_id_of("asks")
+        environment = {**os.environ, "CLAUDE_CODE_SESSION_ID": session}
+
+        def run(*words: str) -> None:
+            done = subprocess.run(["kindric", *words], cwd=made, capture_output=True, text=True, timeout=10, env=environment)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+        def middle() -> list[str]:
+            return texts(driver, ".control-stage .request-question")
+
+        with tempfile.TemporaryDirectory() as made:
+            with open(os.path.join(made, "menu.png"), "wb") as out:
+                out.write(png(480, 300, (200, 60, 60)))
+            run("show", "The new menu", "--image", "menu.png")
+            wait_until("what it shows", lambda: middle() == ["The new menu"])
+            wait_until("its image", lambda: driver.script("return document.querySelector('.control-stage .offer-image img').naturalWidth;") == 480)
+            self.assertNotIn("answering now", texts(driver, ".row-badge"))
+            self.assertEqual(texts(driver, ".control-queue"), [], "it needs nobody")
+            run("ask", "Merge?", "Two branches are ready.")
+            wait_until("the question first", lambda: middle() == ["Merge?"])
+            driver.type_into(driver.find(".control-stage .request-field"), "yes" + ENTER)
+            wait_until("then what it shows", lambda: middle() == ["The new menu"])
+            wait_until("the answer typed", lambda: prompts_of(session)[-1:] == ['Answer to your question "Merge?": yes'], timeout=30)
+            driver.type_into(driver.find(".control-stage .request-field"), "darker" + ENTER)
+            wait_until("the words about it typed", lambda: prompts_of(session)[-1:] == ['About what you showed ("The new menu"): darker'], timeout=30)
+            self.answered()
+            run("show", "The menu again", "--image", "menu.png")
+        wait_until("the second one", lambda: middle() == ["The menu again"])
+        before = len(prompts_of(session))
+        click_text(driver, ".control-stage .request-actions button", "seenx")
+        self.answered()
+        self.assertEqual(len(prompts_of(session)), before, "seen sends nothing")
+
 
 class PressHeldWhileThePageIsDrawn(Journey):
     """The control center is drawn again whole several times a second while a session works: a
@@ -4199,8 +4240,7 @@ class RecapImage(Journey):
 class ControlCenterFigures(Journey):
     """What the status line wrote down shows in the control center: the account's 5 h and 7 day
     limits, framed past 80 %, with when the 5 h window starts again, and how full each session's
-    context is. A row counts the files its session kept for the user, the new ones too; a click
-    opens them in the session's pane, after which none is new."""
+    context is. The files a session kept for the user do not show there."""
 
     started = [("alpha", "make touch:a.txt touch:b.txt work:0"), ("beta", "rest work:0")]
 
@@ -4210,7 +4250,7 @@ class ControlCenterFigures(Journey):
           return cell ? cell.textContent : null;""", name, css)
         return "" if found is None else str(found)
 
-    def test_limits_context_and_kept(self) -> None:
+    def test_limits_and_context(self) -> None:
         driver = self.driver
         carry_messages(driver)
         add_project(driver)
@@ -4232,15 +4272,11 @@ class ControlCenterFigures(Journey):
         wait_until("alpha's context", lambda: self.cell("alpha", ".row-ctx") == "ctx42%" or None)
         self.assertEqual(self.cell("beta", ".row-ctx"), "ctx—")
 
-        wait_until("alpha's kept files, new", lambda: self.cell("alpha", ".row-kept") == "2 kept · 2 new" or None)
-        self.assertEqual(self.cell("beta", ".row-kept"), "nothing kept")
-        found = driver.script("""return [...document.querySelectorAll('article.control-row')].find((row) => row.querySelector('.row-name').textContent === 'alpha').querySelector('.row-kept');""")
-        driver.click(str(found[ELEMENT_KEY]))
-        wait_until("alpha's artifacts in its pane", lambda: sorted(texts(driver, "#panes .tab-page:not([hidden]) .pane.active .artifacts-view:not([hidden]) .artifact-name")) == ["a.txt", "b.txt"])
-        self.assertFalse(dialog_open(driver, "artifacts"), "in the pane, not in a window")
-        driver.press(CONTROL, SHIFT, "0")
-        wait_until("the control center again", lambda: not overview_hidden(driver))
-        wait_until("none new once seen", lambda: self.cell("alpha", ".row-kept") == "2 kept" or None)
+        # What a session kept is in its pane and in the artifacts window, not here (decision 877).
+        wait_until("alpha's kept files, new, on its chip", lambda: driver.find_all(".chip .badge.kept") or None)
+        page = str(driver.script("return document.querySelector('#overview').textContent"))
+        self.assertNotIn("kept", page)
+        self.assertNotIn("artifact", page)
 
 
 SECOND_PROJECT = os.path.join(HOME, "second")
