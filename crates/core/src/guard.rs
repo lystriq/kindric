@@ -94,17 +94,19 @@ impl Guard {
         if let Some(rule) = self.rules.iter().find(|rule| rule.on == On::Command && rule.matches_command(command)) {
             return Some(rule_refusal(rule));
         }
-        if !self.rules.iter().any(|rule| rule.on == On::Write) {
-            return None;
-        }
         let mut cwd = cwd;
         for words in flattened(command, 0) {
             let Some((name, args)) = program(&words) else {
                 continue;
             };
             if matches!(name, "cd" | "pushd") {
-                cwd = args.iter().find(|arg| !arg.starts_with('-')).map(|dir| self.resolve(dir, cwd.as_deref()));
+                cwd = self.folder_after_cd(args, cwd.as_deref());
                 continue;
+            }
+            if let Some(whole) = self.whole_paths(name, args, cwd.as_deref())
+                && let Some(rule) = self.rules.iter().find(|rule| rule.on == On::Command && rule.matches_words(name, &whole))
+            {
+                return Some(rule_refusal(rule));
             }
             for target in written_files(name, args) {
                 if let Some(refusal) = self.written_by_a_rule(&self.resolve(&target, cwd.as_deref())) {
@@ -151,7 +153,7 @@ impl Guard {
                 continue;
             }
             if matches!(name, "cd" | "pushd") {
-                cwd = args.iter().find(|arg| !arg.starts_with('-')).map(|dir| self.resolve(dir, cwd.as_deref()));
+                cwd = self.folder_after_cd(args, cwd.as_deref());
                 continue;
             }
             if let Some(what) = changes_environment(name, args) {
@@ -185,8 +187,49 @@ impl Guard {
         None
     }
 
+    /// The folder `cd` with `args` leads to: the home without one, unknown for `cd -`.
+    fn folder_after_cd(&self, args: &[String], cwd: Option<&Path>) -> Option<PathBuf> {
+        match args.iter().find(|arg| !arg.starts_with('-')) {
+            Some(folder) => Some(self.resolve(folder, cwd)),
+            None if args.is_empty() => self.home.clone(),
+            None => None,
+        }
+    }
+
+    /// The arguments of a command that removes, moves or copies files, each path whole, as a rule
+    /// names a folder: `rm x` run in `~/Documents` reads `rm /home/…/Documents/x`. None for another
+    /// command.
+    fn whole_paths(&self, name: &str, args: &[String], cwd: Option<&Path>) -> Option<Vec<String>> {
+        let whole = |word: &String| {
+            let path = self.resolve(word, cwd);
+            // A folder that is not known, or a variable: the word stays as it is written.
+            let home = ["$HOME", "${HOME}"].iter().any(|home| word.strip_prefix(home).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
+            let variable = word.starts_with('$') && !home;
+            if path.has_root() && !variable { slashed(&without_dots(&path)) } else { word.clone() }
+        };
+        match name {
+            "rm" | "rmdir" | "unlink" | "shred" | "mv" | "cp" => {
+                Some(args.iter().map(|arg| if arg.starts_with('-') || arg.contains('>') { arg.clone() } else { whole(arg) }).collect())
+            },
+            "find" => {
+                // Its folders come before its tests; without one, it reads the current folder.
+                let folders = args.iter().take_while(|arg| !arg.starts_with(['-', '(', '!'])).count();
+                let mut found: Vec<String> = args[..folders].iter().map(whole).collect();
+                if folders == 0 {
+                    found.push(whole(&".".to_string()));
+                }
+                found.extend(args[folders..].iter().cloned());
+                Some(found)
+            },
+            _ => None,
+        }
+    }
+
     /// `word` as a path: `~`, `$HOME` and `${HOME}` stand for the home, a relative path starts in `cwd`.
     fn resolve(&self, word: &str, cwd: Option<&Path>) -> PathBuf {
+        if let (true, Some(home)) = (matches!(word, "~" | "$HOME" | "${HOME}"), &self.home) {
+            return home.clone();
+        }
         for prefix in ["~/", "$HOME/", "${HOME}/"] {
             if let (Some(rest), Some(home)) = (word.strip_prefix(prefix), &self.home) {
                 return home.join(rest);
@@ -235,6 +278,21 @@ impl Guard {
         };
         holds.then_some(real)
     }
+}
+
+/// `path` with its `.` and `..` read, whether it exists or not: a link is not followed.
+fn without_dots(path: &Path) -> PathBuf {
+    let mut whole = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {},
+            Component::ParentDir => {
+                whole.pop();
+            },
+            part => whole.push(part),
+        }
+    }
+    whole
 }
 
 /// `path` as a `write` rule reads it: with `/` between folders on every system, so one rule fits Windows too.
@@ -507,6 +565,48 @@ mod tests {
 
     fn refused(guard: &Guard, command: &str) -> bool {
         guard.refusal(&bash(command)).is_some()
+    }
+
+    #[test]
+    fn a_rule_reads_the_whole_path_of_what_a_command_removes() {
+        const DOCUMENTS: &str = r#"
+[[rule]]
+id = "documents"
+on = "command"
+pattern = '^(rm|mv)\b.* /home/u/Documents(/| |$)|^find /home/u/Documents\b.* -delete\b'
+message = "Not there."
+"#;
+        let guard = Guard { home: Some(PathBuf::from("/home/u")), ..with_rules(DOCUMENTS) };
+        let ask = |cwd: &str, command: &str| {
+            let mut input = bash(command);
+            input["cwd"] = json!(cwd);
+            guard.refusal(&input).is_some()
+        };
+        for (cwd, command) in [
+            ("/home/u/work", "cd ~/Documents && rm -rf x"),
+            ("/home/u/work", "cd && rm -rf Documents"),
+            ("/home/u/work", "cd ~ && rm -rf ./Documents"),
+            ("/home/u/work", "cd ../Documents; mv x /tmp/y"),
+            ("/home/u/work", "rm -rf ../Documents/x"),
+            ("/home/u/work", "rm -rf $HOME/work/../Documents"),
+            ("/home/u/work", "bash -c 'cd ~/Documents && rm x'"),
+            ("/home/u/Documents", "rm *.pdf"),
+            ("/home/u/Documents", "find -name x -delete"),
+            ("/home/u/Documents", "find . -delete"),
+        ] {
+            assert!(ask(cwd, command), "{cwd}: {command}");
+        }
+        for (cwd, command) in [
+            ("/home/u/work", "rm -rf x"),
+            ("/home/u/work", "rm $DIR/x"),
+            ("/home/u/Documents", "ls x"),
+            ("/home/u/Documents", "find . -name x"),
+            ("/home/u/Documents", "cd ../work && rm x"),
+            ("/home/u/Documents", "rm /tmp/x"),
+            ("/home/u/Documents", "echo rm x"),
+        ] {
+            assert!(!ask(cwd, command), "{cwd}: {command}");
+        }
     }
 
     #[test]
