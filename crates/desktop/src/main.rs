@@ -657,7 +657,7 @@ fn remember_account(app: &AppHandle, shared: &Shared, created: &Created) -> Resu
     if !next.remember_account(&created.directory, &created.account) {
         return Ok(());
     }
-    save_projects(shared, &next)?;
+    save_projects(shared, &workspace.tabs, &next)?;
     workspace.tabs = next;
     let tabs = workspace.tabs.clone();
     drop(workspace);
@@ -1186,9 +1186,12 @@ fn resize_split(shared: State<'_, Shared>, split: PaneId, ratio: f32) -> Tabs {
     workspace.tabs.clone()
 }
 
-fn save_projects(shared: &Shared, tabs: &Tabs) -> Result<(), String> {
+/// Writes in `projects.json` what changed from `before` to `next`, over what another kindric window
+/// may have written there.
+fn save_projects(shared: &Shared, before: &Tabs, next: &Tabs) -> Result<(), String> {
     let path = shared.projects_file.as_ref()?;
-    store::save(path, &tabs.projects()).map_err(|error| format!("cannot save {}: {error}", path.display()))
+    let merge = |kept: &mut Vec<Project>| *kept = projects::merged(&before.projects(), next.projects(), std::mem::take(kept));
+    store::change(path, merge).map(drop).map_err(|error| format!("cannot save {}: {error}", path.display()))
 }
 
 /// The projects or the names changed: every session gets its tab and name again.
@@ -1221,10 +1224,7 @@ fn update_prefs(app: &AppHandle, shared: &Shared, change: impl FnOnce(&mut Prefs
     let path = shared.prefs_file.as_ref()?;
     {
         let mut prefs = shared.prefs.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut next = prefs.clone();
-        change(&mut next);
-        store::save(path, &next).map_err(|error| format!("cannot save {}: {error}", path.display()))?;
-        *prefs = next;
+        *prefs = store::change(path, change).map_err(|error| format!("cannot save {}: {error}", path.display()))?;
     }
     let tabs = shared.workspace().tabs.clone();
     reassign(app, shared, &tabs);
@@ -1371,7 +1371,7 @@ fn add_project(app: AppHandle, shared: State<'_, Shared>, directory: String) -> 
     let mut workspace = shared.workspace();
     let mut next = workspace.tabs.clone();
     next.add_project(Project::new(directory))?;
-    save_projects(&shared, &next)?;
+    save_projects(&shared, &workspace.tabs, &next)?;
     workspace.tabs = next;
     let tabs = respond(&app, &shared, workspace);
     reassign(&app, &shared, &tabs);
@@ -1387,7 +1387,7 @@ fn close_tab(app: AppHandle, shared: State<'_, Shared>) -> Result<Tabs, String> 
     let Some(panes) = next.close_tab() else {
         return Err("the other tab stays".into());
     };
-    save_projects(&shared, &next)?;
+    save_projects(&shared, &workspace.tabs, &next)?;
     workspace.tabs = next;
     for pane in panes {
         detach(&mut workspace, pane);
@@ -1404,7 +1404,7 @@ fn move_tab(app: AppHandle, shared: State<'_, Shared>, from: usize, to: usize) -
     let mut workspace = shared.workspace();
     let mut next = workspace.tabs.clone();
     next.move_tab(from, to)?;
-    save_projects(&shared, &next)?;
+    save_projects(&shared, &workspace.tabs, &next)?;
     workspace.tabs = next;
     Ok(respond(&app, &shared, workspace))
 }
@@ -1559,27 +1559,24 @@ fn settings(shared: State<'_, Shared>) -> Settings {
     shared.settings.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+/// Changes the settings, saved in `settings.json` before they count.
+fn change_settings(shared: &Shared, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    let path = shared.settings_file.as_ref()?;
+    let mut settings = shared.settings.lock().unwrap_or_else(PoisonError::into_inner);
+    *settings = store::change(path, change).map_err(|error| format!("cannot save {}: {error}", path.display()))?;
+    Ok(())
+}
+
 /// The theme chosen with Ctrl+Shift+E, saved before it counts.
 #[tauri::command]
 fn set_theme(shared: State<'_, Shared>, name: String) -> Result<(), String> {
-    let path = shared.settings_file.as_ref()?;
-    let mut settings = shared.settings.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut next = settings.clone();
-    next.theme = Some(name);
-    store::save(path, &next).map_err(|error| format!("cannot save {}: {error}", path.display()))?;
-    *settings = next;
-    Ok(())
+    change_settings(&shared, |settings| settings.theme = Some(name))
 }
 
 /// The column of sessions hidden or shown, saved before it counts.
 #[tauri::command]
 fn set_bar_folded(shared: State<'_, Shared>, folded: bool) -> Result<(), String> {
-    let path = shared.settings_file.as_ref()?;
-    let mut settings = shared.settings.lock().unwrap_or_else(PoisonError::into_inner);
-    let next = Settings { bar_folded: folded, ..settings.clone() };
-    store::save(path, &next).map_err(|error| format!("cannot save {}: {error}", path.display()))?;
-    *settings = next;
-    Ok(())
+    change_settings(&shared, |settings| settings.bar_folded = folded)
 }
 
 /// The terminals are on `background`, those of each project on its own: Claude Code's themes
@@ -1599,7 +1596,7 @@ fn set_project_theme(app: AppHandle, shared: State<'_, Shared>, theme: Option<St
     let mut workspace = shared.workspace();
     let mut next = workspace.tabs.clone();
     next.set_project_theme(theme)?;
-    save_projects(&shared, &next)?;
+    save_projects(&shared, &workspace.tabs, &next)?;
     workspace.tabs = next;
     Ok(respond(&app, &shared, workspace))
 }
@@ -1612,7 +1609,7 @@ fn set_in_all(app: AppHandle, shared: State<'_, Shared>, tab: PaneId, in_all: bo
     let mut workspace = shared.workspace();
     let mut next = workspace.tabs.clone();
     next.set_in_all(tab, in_all)?;
-    save_projects(&shared, &next)?;
+    save_projects(&shared, &workspace.tabs, &next)?;
     workspace.tabs = next;
     Ok(respond(&app, &shared, workspace))
 }
@@ -1628,16 +1625,12 @@ fn set_key(shared: State<'_, Shared>, id: String, keys: Option<String>) -> Resul
     {
         return Err(format!("{keys:?} is not a key the app can use"));
     }
-    let path = shared.settings_file.as_ref()?;
-    let mut saved = shared.settings.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut next = saved.clone();
-    match keys {
-        Some(keys) => next.keys.insert(id, keys),
-        None => next.keys.remove(&id),
-    };
-    store::save(path, &next).map_err(|error| format!("cannot save {}: {error}", path.display()))?;
-    *saved = next;
-    Ok(())
+    change_settings(&shared, |settings| {
+        match keys {
+            Some(keys) => settings.keys.insert(id, keys),
+            None => settings.keys.remove(&id),
+        };
+    })
 }
 
 /// Whether an isolated account counts in the statistics, saved before it counts. Only a
@@ -1651,12 +1644,7 @@ fn set_stats_isolated(shared: State<'_, Shared>, account: String, shown: bool) -
         let known = if isolated.is_empty() { "none".to_string() } else { isolated.join(", ") };
         return Err(format!("{account:?} is not an isolated account (isolated accounts: {known})"));
     }
-    let path = shared.settings_file.as_ref()?;
-    let mut saved = shared.settings.lock().unwrap_or_else(PoisonError::into_inner);
-    let next = saved.with_stats_isolated(&account, shown);
-    store::save(path, &next).map_err(|error| format!("cannot save {}: {error}", path.display()))?;
-    *saved = next;
-    Ok(())
+    change_settings(&shared, |settings| *settings = settings.with_stats_isolated(&account, shown))
 }
 
 /// What the statistics page shows: figures from the transcripts and the usage noted over time of

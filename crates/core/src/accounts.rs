@@ -11,7 +11,7 @@ pub use kindric_accounts::status::AccountStatus;
 use kindric_accounts::agent::{self, Agent};
 use kindric_accounts::console::hide_console;
 use kindric_accounts::provider::{self, Kind, Provider};
-use kindric_accounts::{Paths, account, codex, launch, memory, registry, status, usage};
+use kindric_accounts::{Paths, account, bounded, codex, launch, memory, registry, status, usage};
 use serde::{Deserialize, Serialize};
 
 use crate::opencode;
@@ -401,7 +401,7 @@ pub fn default_logged_in() -> bool {
     };
     let mut command = claude_command(claude);
     command.env_remove("CLAUDE_CONFIG_DIR").args(["auth", "status", "--json"]);
-    command.output().is_ok_and(|output| parse_logged_in(&String::from_utf8_lossy(&output.stdout)))
+    bounded::output(&mut command, status::AUTH_LIMIT).is_ok_and(|output| parse_logged_in(&String::from_utf8_lossy(&output.stdout)))
 }
 
 /// The arguments of `claude agents`. Without `--all`, Claude Code 2.1.322 lists only the
@@ -409,6 +409,10 @@ pub fn default_logged_in() -> bool {
 fn agents_args(include_stopped: bool) -> &'static [&'static str] {
     if include_stopped { &["agents", "--json", "--all"] } else { &["agents", "--json"] }
 }
+
+/// `claude agents` takes about a second: past this, it is stuck, and the list of the other accounts
+/// must not wait for it.
+const AGENTS_LIMIT: Duration = Duration::from_secs(30);
 
 /// `claude agents --json` on one account, with the environment rules of
 /// `kindric-accounts run`. The shared configuration is not linked again here: relinking
@@ -434,7 +438,7 @@ fn account_sessions(paths: &Paths, account: &str, implicit_default: bool, includ
     } else {
         command.env("CLAUDE_CONFIG_DIR", &dir);
     }
-    let output = command.args(agents_args(include_stopped)).output()?;
+    let output = bounded::output(command.args(agents_args(include_stopped)), AGENTS_LIMIT)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(io::Error::other(format!("claude agents --json: {}", stderr.trim())));

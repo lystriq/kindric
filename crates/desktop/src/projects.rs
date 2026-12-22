@@ -59,6 +59,23 @@ pub fn memory_label(found: Result<(Option<String>, Vec<String>), String>) -> Str
     std::iter::once(first).chain(warnings).collect::<Vec<_>>().join("\n")
 }
 
+/// What `projects.json` keeps once this window went from `before` to `next`, when it holds `kept`:
+/// what another window added, changed or removed meanwhile stays so, unless this one changed it too.
+pub fn merged(before: &[Project], next: Vec<Project>, kept: Vec<Project>) -> Vec<Project> {
+    let find = |projects: &[Project], directory: &Path| projects.iter().find(|project| project.directory == directory).cloned();
+    let mut merged: Vec<Project> = Vec::new();
+    for project in next.iter().cloned() {
+        if find(before, &project.directory).as_ref() == Some(&project) {
+            merged.extend(find(&kept, &project.directory));
+        } else {
+            merged.push(project);
+        }
+    }
+    let added = kept.into_iter().filter(|project| find(before, &project.directory).is_none() && find(&next, &project.directory).is_none());
+    merged.extend(added);
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +162,20 @@ mod tests {
         assert_eq!(owner_of("/home/u/Dev/api/src", &projects), Some(1));
         assert_eq!(owner_of("/home/u/Dev/blog", &projects), Some(0));
         assert_eq!(owner_of("/home/u/Music", &projects), Some(2));
+    }
+
+    #[test]
+    fn two_windows_keep_the_projects_of_each_other() {
+        let project = |name: &str| Project::new(PathBuf::from(format!("/p/{name}")));
+        let themed = |name: &str| Project { theme: Some("ink".into()), ..project(name) };
+        let start = [project("a"), project("b")];
+        // This window adds one while the other had added, changed and removed.
+        let next = vec![project("a"), project("b"), project("c")];
+        assert_eq!(merged(&start, next, vec![themed("a"), project("d")]), [themed("a"), project("c"), project("d")]);
+        // What this window changes or removes counts, and so does its order.
+        assert_eq!(merged(&start, vec![themed("b")], start.to_vec()), [themed("b")]);
+        assert_eq!(merged(&start, vec![project("b"), project("a")], start.to_vec()), [project("b"), project("a")]);
+        // The first project of all.
+        assert_eq!(merged(&[], vec![project("a")], Vec::new()), [project("a")]);
     }
 }

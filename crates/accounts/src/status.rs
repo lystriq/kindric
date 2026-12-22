@@ -3,13 +3,15 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::thread;
+use std::time::Duration;
 
 use serde::Serialize;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
 use crate::agent::{self, Agent};
+use crate::bounded;
 use crate::codex;
 use crate::console::hide_console;
 use crate::error::Result;
@@ -123,6 +125,9 @@ fn account_login(claude: &Path, dir: &Path) -> Login {
     }
 }
 
+/// `claude auth status` takes about half a second: past this, it is stuck.
+pub const AUTH_LIMIT: Duration = Duration::from_secs(30);
+
 /// `claude auth status --json` for the account in `dir`.
 fn auth_status(claude: &Path, dir: &Path) -> io::Result<Output> {
     let mut command = Command::new(claude);
@@ -132,10 +137,8 @@ fn auth_status(claude: &Path, dir: &Path) -> io::Result<Output> {
     }
     command
         .args(["auth", "status", "--json"])
-        .env("CLAUDE_CONFIG_DIR", dir)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
+        .env("CLAUDE_CONFIG_DIR", dir);
+    bounded::output(&mut command, AUTH_LIMIT)
 }
 
 /// Whether Anthropic bills the account in `dir` by use: logged in with a key of the Claude Console,

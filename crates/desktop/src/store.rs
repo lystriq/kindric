@@ -25,6 +25,15 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     write_atomic(path, &serde_json::to_string_pretty(value).map_err(io::Error::other)?)
 }
 
+/// Changes what `path` holds now, which another kindric window may have written since this one read
+/// it, and gives back what it holds after.
+pub fn change<T: Serialize + DeserializeOwned + Default>(path: &Path, change: impl FnOnce(&mut T)) -> io::Result<T> {
+    let mut value = load(path)?;
+    change(&mut value);
+    save(path, &value)?;
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -44,6 +53,20 @@ mod tests {
         save(&path, &vec!["b".to_string(), "a".to_string()]).unwrap();
         assert_eq!(load::<Vec<String>>(&path).unwrap(), ["b", "a"]);
         assert_eq!(fs::read_dir(root.join("kindric")).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_change_keeps_what_another_window_wrote() {
+        let root = scratch("change");
+        let path = root.join("list.json");
+        save(&path, &vec!["theirs".to_string()]).unwrap();
+        let after = change(&path, |list: &mut Vec<String>| list.push("ours".into())).unwrap();
+        assert_eq!(after, ["theirs", "ours"]);
+        assert_eq!(load::<Vec<String>>(&path).unwrap(), after);
+        fs::write(&path, b"[{").unwrap();
+        assert!(change(&path, |list: &mut Vec<String>| list.clear()).is_err(), "a broken file is not written over");
+        assert_eq!(fs::read(&path).unwrap(), b"[{");
         fs::remove_dir_all(root).unwrap();
     }
 
