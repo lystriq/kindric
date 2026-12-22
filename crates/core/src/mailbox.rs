@@ -259,16 +259,22 @@ impl Mailbox {
         for file in files {
             let name = file.file_name().ok_or_else(|| io::Error::other("message file without name"))?.to_owned();
             match fs::read(&file).and_then(|bytes| serde_json::from_slice::<Message>(&bytes).map_err(io::Error::other)) {
-                Ok(message) => {
-                    fs::rename(&file, read_dir.join(&name))?;
-                    unread.messages.push(message);
+                Ok(message) => match fs::rename(&file, read_dir.join(&name)) {
+                    Ok(()) => unread.messages.push(message),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+                    // Those already moved are given: nothing would show them again.
+                    Err(_) if !unread.messages.is_empty() => return Ok(unread),
+                    Err(error) => return Err(error),
                 },
+                // Another reader took it meanwhile, and gives it.
+                Err(_) if !file.exists() => {},
                 Err(_) => {
                     let broken_dir = inbox.join(BROKEN_DIR);
-                    private_dir(&broken_dir)?;
                     let kept = broken_dir.join(&name);
-                    fs::rename(&file, &kept)?;
-                    unread.broken.push(kept);
+                    // Left where it is when it cannot be moved: the other messages still go.
+                    if private_dir(&broken_dir).and_then(|()| fs::rename(&file, &kept)).is_ok() {
+                        unread.broken.push(kept);
+                    }
                 },
             }
         }
@@ -554,5 +560,27 @@ mod tests {
             None => std::env::home_dir().unwrap().join(".local/share"),
         };
         assert_eq!(default_root().unwrap(), data.join("kindric/mailbox"));
+    }
+
+    /// Two readers at once: each message goes to one of them, none is lost. Unix only: Windows may
+    /// refuse to move a file another thread reads.
+    #[test]
+    #[cfg(unix)]
+    fn two_readers_at_once_lose_no_message() {
+        let root = std::env::temp_dir().join(format!("kindric-mailbox-readers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mailbox = Mailbox::new(root.clone());
+        let inbox = root.join("aaaa");
+        fs::create_dir_all(&inbox).unwrap();
+        let message = serde_json::to_vec(&message("hello", 1)).unwrap();
+        for number in 0..200 {
+            fs::write(inbox.join(format!("{number:04}.json")), &message).unwrap();
+        }
+        let taken: usize = std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..4).map(|_| scope.spawn(|| mailbox.take_unread("aaaa").unwrap().messages.len())).collect();
+            readers.into_iter().map(|reader| reader.join().unwrap()).sum()
+        });
+        assert_eq!((taken, mailbox.unread_count("aaaa").unwrap()), (200, 0));
+        fs::remove_dir_all(root).unwrap();
     }
 }

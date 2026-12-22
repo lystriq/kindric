@@ -104,7 +104,8 @@ pub struct ChangeWatcher {
 }
 
 pub enum Wake {
-    /// The paths written during the burst, so only what they belong to is read again.
+    /// The paths written during the burst, so only what they belong to is read again; none when
+    /// everything has to be.
     Changed(Vec<PathBuf>),
     TimedOut,
     Closed,
@@ -171,6 +172,8 @@ impl ChangeWatcher {
                 Err(RecvTimeoutError::Disconnected) => return Wake::Closed,
             }
         };
+        // A report without paths asks to read everything again: the paths beside it must not hide it.
+        let mut everything = paths.is_empty();
         let deadline = Instant::now() + max_settle;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -178,9 +181,16 @@ impl ChangeWatcher {
                 break;
             }
             match self.changes.recv_timeout(settle.min(left)) {
-                Ok(more) => paths.extend(more.into_iter().filter(|path| counts(path, account_dirs))),
+                Ok(more) => match counted(more, account_dirs) {
+                    Some(more) if more.is_empty() => everything = true,
+                    Some(more) => paths.extend(more),
+                    None => {},
+                },
                 Err(_) => break,
             }
+        }
+        if everything {
+            paths.clear();
         }
         Wake::Changed(paths)
     }
@@ -434,5 +444,26 @@ mod tests {
             Wake::Closed => panic!("the watcher stopped"),
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_report_of_lost_events_is_not_hidden_by_the_writes_around_it() {
+        let account = PathBuf::from("/accounts/a");
+        let write = vec![account.join("sessions/1.json")];
+        let wake_of = |reports: &[Vec<PathBuf>]| {
+            let (sender, changes) = mpsc::channel();
+            let watcher = notify::recommended_watcher(|_| {}).unwrap();
+            for report in reports {
+                sender.send(report.clone()).unwrap();
+            }
+            let watcher = ChangeWatcher { watcher, watched: HashSet::new(), changes };
+            match watcher.wait(Duration::from_secs(5), Duration::from_millis(20), Duration::from_millis(500), std::slice::from_ref(&account)) {
+                Wake::Changed(paths) => paths,
+                _ => panic!("a change was reported"),
+            }
+        };
+        assert_eq!(wake_of(&[write.clone(), Vec::new()]), Vec::<PathBuf>::new());
+        assert_eq!(wake_of(&[Vec::new(), write.clone()]), Vec::<PathBuf>::new());
+        assert_eq!(wake_of(&[write.clone(), write.clone()]), [write.clone(), write].concat());
     }
 }

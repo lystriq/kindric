@@ -409,6 +409,13 @@ type CopyChanges = (Option<String>, Start, String, Vec<FileChange>);
 /// file then counts only when it is not committed or one of these commits touched it.
 fn changes_of(top: &Path, since: i64, started: i64, recorded: Option<&Recorded>, marks: Option<&[GitMark]>) -> Result<CopyChanges, String> {
     let branch = git(top, &["symbolic-ref", "--short", "-q", "HEAD"]).ok().map(|name| text(&name).trim().to_string());
+    let head = git(top, &["rev-parse", "--verify", "-q", "HEAD"]).ok().map(|commit| text(&commit).trim().to_string());
+    let Some(head) = head else {
+        // No commit yet: everything is new since the empty tree, whose name git works out.
+        let empty = text(&git(top, &["hash-object", "-t", "tree", "--stdin"])?).trim().to_string();
+        let files = files_since(top, &empty, None, &[])?;
+        return Ok((branch, Start::Estimated, empty, files));
+    };
     let (start, base, known_untracked) = match recorded.filter(|recorded| recorded.copy == top) {
         Some(recorded) => (Start::Recorded, recorded.commit.clone(), recorded.untracked.clone()),
         None => {
@@ -418,13 +425,20 @@ fn changes_of(top: &Path, since: i64, started: i64, recorded: Option<&Recorded>,
             };
             match created.filter(|(_, at)| *at >= started) {
                 Some((commit, _)) => (Start::BranchCreated, commit, Vec::new()),
-                None => (Start::Estimated, head_at(&git(top, &["log", "-g", "--date=unix", "--format=%H%x00%gd", "HEAD", "--"])?, since), Vec::new()),
+                None => (Start::Estimated, head_at(&git(top, &["log", "-g", "--date=unix", "--format=%H%x00%gd", "HEAD", "--"])?, since).unwrap_or(head), Vec::new()),
             }
         }
     };
+    let files = files_since(top, &base, marks, &known_untracked)?;
+    Ok((branch, start, base, files))
+}
+
+/// The files of `top` that differ from the commit or tree `base`, but the untracked ones already
+/// there (`known_untracked`); with `marks`, only those the session changed itself.
+fn files_since(top: &Path, base: &str, marks: Option<&[GitMark]>, known_untracked: &[String]) -> Result<Vec<FileChange>, String> {
     let diff = ["--no-optional-locks", "diff", "--no-color", "--no-ext-diff", "-z", "-M"];
-    let statuses = git(top, &[&diff[..], &["--name-status", base.as_str(), "--"][..]].concat())?;
-    let counts = git(top, &[&diff[..], &["--numstat", base.as_str(), "--"][..]].concat())?;
+    let statuses = git(top, &[&diff[..], &["--name-status", base, "--"][..]].concat())?;
+    let counts = git(top, &[&diff[..], &["--numstat", base, "--"][..]].concat())?;
     let mut files = tracked_changes(&statuses, &counts);
     if let Some(marks) = marks {
         let own = own_paths(top, marks)?;
@@ -441,7 +455,7 @@ fn changes_of(top: &Path, since: i64, started: i64, recorded: Option<&Recorded>,
         files.push(FileChange { path, kind: ChangeKind::Added, added, removed });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok((branch, start, base, files))
+    Ok(files)
 }
 
 /// The tracked paths of the copy that are not committed, or that a commit or merge of `marks`
@@ -478,8 +492,8 @@ fn creation(reflog: &[u8]) -> Option<(String, i64)> {
 }
 
 /// The commit HEAD was on at `time`, from its reflog (`%H NUL %gd`, newest first): the newest
-/// entry not after `time`, else the oldest one, else HEAD itself.
-fn head_at(reflog: &[u8], time: i64) -> String {
+/// entry not after `time`, else the oldest one; none without a reflog.
+fn head_at(reflog: &[u8], time: i64) -> Option<String> {
     let entries: Vec<(String, i64)> = text(reflog)
         .lines()
         .filter_map(|line| {
@@ -491,7 +505,7 @@ fn head_at(reflog: &[u8], time: i64) -> String {
         .iter()
         .find(|(_, at)| *at <= time)
         .or(entries.last())
-        .map_or_else(|| "HEAD".to_string(), |(commit, _)| commit.clone())
+        .map(|(commit, _)| commit.clone())
 }
 
 /// The time of `HEAD@{1794307212}`, as `--date=unix` prints a reflog selector.
@@ -742,10 +756,10 @@ mod tests {
     #[test]
     fn head_at_a_time_is_the_newest_entry_not_after_it() {
         let reflog = b"ccc\0HEAD@{300}\nbbb\0HEAD@{200}\naaa\0HEAD@{100}\n";
-        assert_eq!(head_at(reflog, 250), "bbb");
-        assert_eq!(head_at(reflog, 200), "bbb");
-        assert_eq!(head_at(reflog, 50), "aaa", "before the reflog: its oldest entry");
-        assert_eq!(head_at(b"", 50), "HEAD");
+        assert_eq!(head_at(reflog, 250).as_deref(), Some("bbb"));
+        assert_eq!(head_at(reflog, 200).as_deref(), Some("bbb"));
+        assert_eq!(head_at(reflog, 50).as_deref(), Some("aaa"), "before the reflog: its oldest entry");
+        assert_eq!(head_at(b"", 50), None);
     }
 
     #[test]
@@ -1111,5 +1125,37 @@ mod tests {
                 other => println!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_repository_without_a_commit_shows_its_files_as_new() {
+        let repo = std::env::temp_dir().join(format!("kindric-changes-unborn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        setup_git(&repo, &["init", "-q"]);
+        fs::write(repo.join("staged.txt"), "one\ntwo\n").unwrap();
+        setup_git(&repo, &["add", "staged.txt"]);
+        fs::write(repo.join("new.txt"), "three\n").unwrap();
+        let top = PathBuf::from(setup_git(&repo, &["rev-parse", "--show-toplevel"]));
+        let Block::Changes { base, files, .. } = block_of(top.clone(), 0, 0, None, None) else {
+            panic!("the block failed");
+        };
+        assert_eq!(files.iter().map(|file| (file.path.as_str(), file.added)).collect::<Vec<_>>(), [("new.txt", Some(1)), ("staged.txt", Some(2))]);
+        assert!(file_diff(&top, &base, "staged.txt", None, false).unwrap().contains("+two"));
+        fs::remove_dir_all(repo).unwrap();
+    }
+
+    /// Without a reflog (`core.logAllRefUpdates` off), the start is the commit HEAD is on, by its name.
+    #[test]
+    fn a_repository_without_a_reflog_starts_at_its_commit() {
+        let repo = std::env::temp_dir().join(format!("kindric-changes-no-reflog-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        setup_git(&repo, &["init", "-q"]);
+        setup_git(&repo, &["-c", "core.logAllRefUpdates=false", "commit", "-q", "--allow-empty", "-m", "start"]);
+        let top = PathBuf::from(setup_git(&repo, &["rev-parse", "--show-toplevel"]));
+        let head = setup_git(&repo, &["rev-parse", "HEAD"]);
+        assert!(matches!(block_of(top, 0, 0, None, None), Block::Changes { base, .. } if base == head));
+        fs::remove_dir_all(repo).unwrap();
     }
 }

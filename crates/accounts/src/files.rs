@@ -4,6 +4,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -72,16 +73,21 @@ pub fn append_line(path: &Path, line: &str) -> io::Result<()> {
     writeln!(file, "{line}")
 }
 
-/// Writes a sibling temporary file, then renames it: readers never see half a file.
+/// Tells apart the temporary files of one process, which may write the same file twice at once.
+static WRITES: AtomicU64 = AtomicU64::new(0);
+
+/// Writes a sibling temporary file, then renames it: readers never see half a file. The text
+/// reaches the disk before the rename: a machine that freezes right after leaves no empty file.
 pub fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
     let name = path.file_name().ok_or_else(|| io::Error::other("path without file name"))?;
-    let temporary = path.with_file_name(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_file_name(format!(".{}.{}-{write}.tmp", name.to_string_lossy(), std::process::id()));
     let written = private_file_options()
         .create(true)
         .write(true)
         .truncate(true)
         .open(&temporary)
-        .and_then(|mut file| file.write_all(content.as_bytes()))
+        .and_then(|mut file| file.write_all(content.as_bytes()).and_then(|()| file.sync_all()))
         .and_then(|()| fs::rename(&temporary, path));
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -153,6 +159,28 @@ mod tests {
         assert_eq!(mode(&dir.join("a/b")), 0o700);
         assert_eq!(mode(&dir.join("a/list")), 0o600);
         assert_eq!(mode(&dir.join("a/data.json")), 0o600);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Unix only: Windows may refuse to replace a file another thread is replacing.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_written_by_several_threads_at_once_is_always_whole() {
+        let dir = test_dir::fresh("atomic-threads");
+        let path = dir.join("list");
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let path = &path;
+                scope.spawn(move || {
+                    for _ in 0..25 {
+                        write_atomic(path, &format!("{writer}").repeat(2000)).unwrap();
+                    }
+                });
+            }
+        });
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.len() == 2000 && text.chars().all(|letter| text.starts_with(letter)));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");
         fs::remove_dir_all(dir).unwrap();
     }
 }
