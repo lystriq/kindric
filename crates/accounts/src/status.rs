@@ -238,6 +238,16 @@ fn account_status(agent: Result<Agent>, programs: Programs, dir: &Path) -> (Logi
     }
 }
 
+/// The sessions running on the account of `dir`, counted without asking for its login. An account
+/// whose program is unknown counts as one of Claude Code.
+pub fn running_sessions(dir: &Path) -> usize {
+    match agent::read(dir) {
+        Ok(Agent::Codex) => codex::running_sessions(dir),
+        Ok(Agent::OpenCode) => opencode::require_opencode().map_or(0, |opencode| opencode::running_sessions(&opencode, dir)),
+        Ok(Agent::ClaudeCode) | Err(_) => active_sessions(dir),
+    }
+}
+
 /// Status of every account in `names`, queried in parallel, in the order given. `claude` is
 /// needed when one of them runs Claude Code; without `codex`, a Codex account's state is unknown.
 pub fn collect(paths: &Paths, names: &[String]) -> Result<Vec<AccountStatus>> {
