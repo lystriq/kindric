@@ -14,6 +14,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import zlib
@@ -1177,8 +1178,7 @@ class AnswerFromTheControlCenter(Journey):
                     "options": [{"label": "Red", "description": "Answer red"}, {"label": "Blue", "description": "Answer blue"}]}
         hook = asked_by_hook(session, "AskUserQuestion", {"questions": [question]})
         wait_until("the question in the middle", lambda: "Red or blue?" in texts(driver, ".control-stage .request-question"))
-        click_text(driver, ".control-stage .request button.option .option-label", "Blue")
-        click_text(driver, ".control-stage .request-actions button", "send⏎")
+        click_text(driver, ".control-stage .request button.offer-pick", "Blue2")
         decided = decision_of(hook)
         self.assertEqual((decided["behavior"], decided["updatedInput"]["answers"]), ("allow", {"Red or blue?": "Blue"}))
         self.answered()
@@ -1193,6 +1193,36 @@ class AnswerFromTheControlCenter(Journey):
             wait_until("the answer typed into the session, with its question", lambda: prompts_of(session)[-1:] == [typed], timeout=30)
         except AssertionError as error:
             raise AssertionError(f"{error}; the session's last prompts: {prompts_of(session)[-2:]!r}") from error
+        self.answered()
+
+    def test_ask_with_choices_and_images(self) -> None:
+        """The images of a `kindric ask` show though the session erased them, one is seen large
+        without answering, and a click on a choice types it into the session."""
+        driver = self.driver
+        carry_messages(driver)
+        driver.press(CONTROL, SHIFT, "0")
+        wait_until("the control center", lambda: not overview_hidden(driver))
+        wait_until("the session's row", lambda: texts(driver, "article.control-row .row-name") == ["asks"])
+        session = session_id_of("asks")
+        with tempfile.TemporaryDirectory() as made:
+            for name, color in (("left.png", (200, 60, 60)), ("top.png", (60, 60, 200))):
+                with open(os.path.join(made, name), "wb") as out:
+                    out.write(png(480, 300, color))
+            asked = subprocess.run(["kindric", "ask", "Where should the menu go?", "I drew both versions.",
+                                    "--choice", "On the left", "--why", "Room for more entries.", "--image", "left.png",
+                                    "--choice", "On top", "--image", "top.png"],
+                                   cwd=made, capture_output=True, text=True, timeout=10, env={**os.environ, "CLAUDE_CODE_SESSION_ID": session})
+        self.assertEqual(asked.returncode, 0, asked.stderr)
+        widths = "return [...document.querySelectorAll('.control-stage .offer-image img')].map((image) => image.naturalWidth);"
+        wait_until("both images", lambda: driver.script(widths) == [480, 480])
+        driver.click(driver.find_all(".control-stage .offer-image")[1])
+        wait_until("the image large", lambda: driver.script("return document.querySelector('#request-image').open;"))
+        driver.press(ESCAPE)
+        wait_until("the image closed", lambda: not driver.script("return document.querySelector('#request-image').open;"))
+        self.assertEqual(len(self.requests()), 1, "seeing an image answers nothing")
+        click_text(driver, ".control-stage .request button.offer-pick", "On top2")
+        typed = 'Answer to your question "Where should the menu go?": On top'
+        wait_until("the choice typed into the session", lambda: prompts_of(session)[-1:] == [typed], timeout=30)
         self.answered()
 
 

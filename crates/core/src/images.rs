@@ -10,6 +10,8 @@ use std::time::SystemTime;
 use serde_json::Value;
 
 const EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+/// Larger image files are not shown.
+pub const LARGEST_IMAGE: u64 = 32 * 1024 * 1024;
 /// At most this many images per turn.
 const MOST: usize = 6;
 /// Only the end of the transcript is read: it grows with the session, and the last turn ends it.

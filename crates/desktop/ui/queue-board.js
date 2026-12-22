@@ -1,7 +1,7 @@
 // What needs the user, one request at a time in the middle of the control center (decisions 741,
 // 743, 745): the order they come in, the round being handled, what an answer said. No DOM here.
 
-import { permissionText } from "./overview-board.js";
+import { answersInOneClick, permissionText } from "./overview-board.js";
 
 // How long an answer waits in the page before it leaves, so that z takes it back.
 export const UNDO_SECONDS = 5;
@@ -77,9 +77,29 @@ export function canSetAside(request) {
   return request.kind === "ask";
 }
 
-// What a digit key picks in `request`, an AskUserQuestion of one question: `key` "1" is the first
-// option, the digit after the last one « Other… » (`{ question, other: true }`); none for another
-// key, another kind, or several questions (picked with the mouse).
+// The answers of `request` that one click sends (decision 876), the recommended one first, as
+// `[{ label, why, image }]`: those a `kindric ask` offers, or the options of an AskUserQuestion of a
+// single question with a single answer. Null for any other request.
+export function offeredBy(request) {
+  if (request.kind === "ask") return request.choices?.length > 0 ? request.choices : null;
+  if (request.kind !== "question" || !Array.isArray(request.questions) || !answersInOneClick(request.questions)) return null;
+  const options = request.questions[0].options ?? [];
+  return options.length > 0 ? options.map(({ label, description }) => ({ label, why: description })) : null;
+}
+
+// What a digit key picks among the answers offered by `request` (`offeredBy`): `{ label }`, or
+// `{ other: true }` for the digit after the last one, the words of the user; null for another key.
+export function offeredByKey(request, key) {
+  const offered = offeredBy(request);
+  if (!offered || !/^[1-9]$/.test(key)) return null;
+  const number = Number(key);
+  if (number === offered.length + 1) return { other: true };
+  return number <= offered.length ? { label: offered[number - 1].label } : null;
+}
+
+// What a digit key picks in `request`, an AskUserQuestion of one question with several answers:
+// `key` "1" is the first option, the digit after the last one « Other… » (`{ question, other: true
+// }`); none for another key, another kind, or several questions (picked with the mouse).
 export function choiceOfKey(request, key) {
   if (request.kind !== "question" || !Array.isArray(request.questions) || request.questions.length !== 1) return null;
   const number = Number.parseInt(key, 10);

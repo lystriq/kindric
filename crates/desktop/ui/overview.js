@@ -34,7 +34,7 @@ import {
   tasksBadge,
   underLine,
 } from "./overview-board.js";
-import { KEYS_QUIET_MS, UNDO_SECONDS, askedLine, canSetAside, choiceOfKey, handledOf, nextRound, queueOf, saidOf } from "./queue-board.js";
+import { KEYS_QUIET_MS, UNDO_SECONDS, askedLine, canSetAside, choiceOfKey, handledOf, nextRound, offeredBy, offeredByKey, queueOf, saidOf } from "./queue-board.js";
 import { Press } from "./press.js";
 
 function element(tag, className, text) {
@@ -93,10 +93,13 @@ export class Overview {
   // `onDetail(row)` reads the detail of a session (`session_detail`); `onOpenFile(file)` opens a
   // file it kept with the system's app. `onProjectFigures(tab)` reads what a project's head
   // counts (`project_figures`); `onChanges(row)` and `onWorktrees(tab)` open their windows.
-  // `onSetAside(request)` removes a request no hook waits for (« not a question »).
-  constructor(section, { onOpen, onAnswer, onType, onPrompt, onDetail, onOpenFile, onProjectFigures, onChanges, onWorktrees, onArtifacts, thumbnailOf, onNewSession, onAddProject, onSetInAll, onSetup, onSetAside }) {
+  // `onSetAside(request)` removes a request no hook waits for (« not a question »). `images`
+  // (request-images.js) holds the images of the requests; `onShowImage(url, alt)` shows one large.
+  constructor(section, { onOpen, onAnswer, onType, onPrompt, onDetail, onOpenFile, onProjectFigures, onChanges, onWorktrees, onArtifacts, thumbnailOf, onNewSession, onAddProject, onSetInAll, onSetup, onSetAside, images, onShowImage }) {
     this.section = section;
     this.onSetAside = onSetAside;
+    this.images = images;
+    this.onShowImage = onShowImage;
     // The queue in the middle (741, 743, 745): the ids put off with « later », the round being
     // handled, the answers held for UNDO_SECONDS (request id → { request, label, said, timer }),
     // the request shown and the detail of its session, the replies shown whole.
@@ -160,6 +163,8 @@ export class Overview {
     this.drafts = new Map();
     this.chosen = new Map();
     this.others = new Set();
+    // Request id → the answer offered that a digit marked, sent with ⏎.
+    this.marked = new Map();
     this.sending = new Map();
     // Prompts, apart from the requests whose keys go with them: session id (or "all") → the
     // words being typed, and → what sending said ("sending…", "sent", or the error).
@@ -213,6 +218,8 @@ export class Overview {
     this.requests = requestsBySession(requests);
     const ids = new Set(requests.map((request) => request.id));
     const kept = (key) => ids.has(key.split("/")[0]);
+    this.images.keepOnly(ids);
+    for (const id of [...this.marked.keys()]) if (!ids.has(id)) this.marked.delete(id);
     for (const map of [this.drafts, this.chosen, this.sending]) {
       for (const key of [...map.keys()]) if (!kept(key)) map.delete(key);
     }
@@ -263,9 +270,10 @@ export class Overview {
     }
   }
 
-  // The field of the request in the middle if it has one, else the page.
+  // The field of the request in the middle if it has one, else the page. The page too when the
+  // request offers answers: a digit marks one instead of being typed.
   focusStage() {
-    const field = this.main.querySelector(".control-stage .request-field");
+    const field = this.main.querySelector(".control-stage:not(:has(.offers)) .request-field");
     if (field) field.focus();
     else this.section.focus();
   }
@@ -452,7 +460,7 @@ export class Overview {
     ask.append(element("p", "stage-ago", `asked ${ageText(request.asked_at, Date.now() / 1000)}`));
     if (request.kind === "permission") this.stagePermission(ask, request);
     else if (request.kind === "question") this.question(ask, request);
-    else this.stageQuestion(ask, row, request);
+    else this.stageQuestion(ask, request);
     const sending = this.sending.get(request.id);
     if (sending) ask.append(element("p", "request-note error", sending));
     const aside = element("div", "stage-aside");
@@ -470,7 +478,69 @@ export class Overview {
     return node;
   }
 
-  stageQuestion(block, row, request) {
+  // The answers offered, a button each that sends it (decision 876), the recommended one full, then
+  // a field for other words. `send(words)` answers. A digit marks one, ⏎ sends it.
+  offers(block, request, offered, send) {
+    const pictured = offered.some((choice) => choice.image);
+    const box = element("div", pictured ? "offers pictured" : "offers");
+    offered.forEach((choice, index) => {
+      const cell = element("div", "offer");
+      if (choice.image) cell.append(this.picture(request, choice.image, choice.label));
+      const marked = this.marked.get(request.id) === choice.label;
+      const classes = ["offer-pick", index === 0 ? "first" : "", marked ? "on" : ""].filter(Boolean).join(" ");
+      cell.append(this.keyButton(choice.label, `${index + 1}`, () => send(choice.label), classes));
+      if (choice.why) cell.append(element("p", "offer-why", choice.why));
+      box.append(cell);
+    });
+    block.append(box);
+    this.answerField(block, request, `or something else… (${offered.length + 1})`, send);
+  }
+
+  // An image of a request; a click shows it large and answers nothing.
+  picture(request, name, alt) {
+    const image = this.images.node(request, name, alt);
+    const zoom = button("offer-image", "", () => image.src && this.onShowImage(image.src, alt));
+    zoom.title = "see it large";
+    zoom.append(image);
+    return zoom;
+  }
+
+  // The field for the words of the user. They stay in it until they reach the session: z or a
+  // failure gives them back.
+  answerField(block, request, placeholder, send) {
+    const sendWords = () => {
+      const text = (this.drafts.get(request.id) ?? "").trim();
+      if (text) send(text);
+      else this.sendMarked();
+    };
+    const actions = element("div", "request-actions answer");
+    actions.append(this.field(request.id, placeholder, () => {}, sendWords), this.keyButton("send", "⏎", sendWords, "primary"));
+    block.append(actions);
+  }
+
+  // Sends the answer a digit marked in the request in the middle. Whether there was one.
+  sendMarked() {
+    const request = this.current;
+    const label = request && this.marked.get(request.id);
+    if (!label) return false;
+    if (request.kind === "question") this.answerOffered(request, label);
+    else this.typeOffered(request, label);
+    return true;
+  }
+
+  answerOffered(request, words) {
+    this.answer(request, { kind: "choices", answers: { [request.questions[0].question]: words } });
+  }
+
+  typeOffered(request, words) {
+    const row = this.last?.rows.find((each) => each.session_id === request.session_id);
+    this.hold(request, words, async () => {
+      await this.onType(row, request, words);
+      this.drafts.delete(request.id);
+    });
+  }
+
+  stageQuestion(block, request) {
     block.append(element("p", "request-question", request.question));
     const context = element("p", this.whole.has(request.id) ? "request-context whole" : "request-context", request.context);
     block.append(context);
@@ -483,19 +553,11 @@ export class Overview {
         }),
       );
     }
-    // The words stay in the field until they reach the session: z or a failure gives them back.
-    const send = () => {
-      const text = (this.drafts.get(request.id) ?? "").trim();
-      if (!text) return;
-      this.hold(request, text, async () => {
-        await this.onType(row, request, text);
-        this.drafts.delete(request.id);
-      });
-    };
-    const field = this.field(request.id, "your answer…", () => {}, send);
-    const actions = element("div", "request-actions answer");
-    actions.append(field, this.keyButton("send", "⏎", send, "primary"));
-    block.append(actions);
+    if (request.image) block.append(this.picture(request, request.image, request.question));
+    const offered = offeredBy(request);
+    const send = (words) => this.typeOffered(request, words);
+    if (offered) this.offers(block, request, offered, send);
+    else this.answerField(block, request, "your answer…", send);
   }
 
   stagePermission(block, request) {
@@ -1049,9 +1111,19 @@ export class Overview {
     const request = this.current;
     if (!request) return false;
     const row = this.last?.rows.find((each) => each.session_id === request.session_id) ?? null;
-    const answering = ["a", "d", "x", "l"].includes(event.key) || /^[1-9]$/.test(event.key) || (event.key === "Enter" && request.kind === "question");
+    const answering = ["a", "d", "x", "l"].includes(event.key) || /^[1-9]$/.test(event.key) || (event.key === "Enter" && (request.kind === "question" || this.marked.has(request.id)));
     // The request just changed under the user's fingers: the key was meant for the one before.
     if (answering && Date.now() < this.quietUntil) return true;
+    const offered = offeredByKey(request, event.key);
+    if (offered?.other) {
+      this.main.querySelector(".control-stage .request-field")?.focus();
+      return true;
+    }
+    if (offered) {
+      this.marked.set(request.id, offered.label);
+      this.redraw();
+      return true;
+    }
     const choice = choiceOfKey(request, event.key);
     if (choice) {
       this.pickChoice(request, choice);
@@ -1071,7 +1143,8 @@ export class Overview {
         this.putOff(request);
         return true;
       case "Enter": {
-        if (request.kind === "question") {
+        if (this.sendMarked()) return true;
+        if (request.kind === "question" && !offeredBy(request)) {
           const questions = Array.isArray(request.questions) ? request.questions : [];
           this.sendChoices(request, questions, this.chosen.get(request.id) ?? new Map());
           return true;
@@ -1136,6 +1209,12 @@ export class Overview {
 
   question(block, request) {
     const questions = Array.isArray(request.questions) ? request.questions : [];
+    const offered = offeredBy(request);
+    if (offered) {
+      block.append(element("p", "request-question", questions[0].question));
+      this.offers(block, request, offered, (words) => this.answerOffered(request, words));
+      return;
+    }
     if (!this.chosen.has(request.id)) this.chosen.set(request.id, new Map());
     const chosen = this.chosen.get(request.id);
     questions.forEach((question, index) => {

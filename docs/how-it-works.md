@@ -38,7 +38,7 @@ The sessions kindric-accounts starts get hooks that run the `kindric` command, w
 | `kindric manage-start` | SessionStart | tells the session that kindric manages its MCP servers, skills and mods, and to add one with the `search` and `add` tools of kindric's MCP server |
 | `kindric artifact-check` | Stop | asks once to keep the files made for you |
 
-`kindric ask "<question>" "<context>"` puts a question in the control center without stopping the session; your answer comes back as a message from you. Isolated accounts get the same hooks, except the one that applies your own rules (`guard`). Each hook is described in the [README of kindric-accounts](../crates/accounts/README.md#messages-of-kindric).
+`kindric ask "<question>" "<context>"` puts a question in the control center without stopping the session; your answer comes back as a message from you. `--choice "<label>"`, 2 to 4 times, offers answers as buttons, each followed by its `--why "<reason>"` and its `--image <file>` if it has them; an `--image` before the first choice goes with the question. The images (png, jpg, gif, webp, 32 MiB at most) are copied next to the question, and removed with it. Isolated accounts get the same hooks, except the one that applies your own rules (`guard`). Each hook is described in the [README of kindric-accounts](../crates/accounts/README.md#messages-of-kindric).
 
 ## Refresh
 

@@ -179,7 +179,7 @@ fn ask_request(session: &str, cwd: &str, now_millis: u128, question: &str, conte
         session_id: session.to_string(),
         cwd: cwd.to_string(),
         asked_at: i64::try_from(now_millis / 1000).unwrap_or(i64::MAX),
-        body: Body::Ask { question: question.to_string(), context: context.to_string(), from_reply: false },
+        body: Body::ask(question, context, false),
     }
 }
 
@@ -1324,7 +1324,7 @@ mod tests {
         assert_eq!(pending[0].session_id, "aaaa-1111");
         assert_eq!(pending[0].cwd, "/work");
         let context = "Nothing new: I still need the user.".to_string();
-        assert_eq!(pending[0].body, Body::Ask { question: IDLE_QUESTION.into(), context, from_reply: false });
+        assert_eq!(pending[0].body, Body::ask(IDLE_QUESTION, context, false));
         assert_eq!(hook_answer(&root, &overview_root, &input, 1_001), None, "still waiting on it");
         assert_eq!(overview::pending(&overview_root).len(), 1, "asked once");
         assert_eq!(until(&root, "aaaa-1111"), Some(9_999), "still away: its commands are still checked");
@@ -1365,7 +1365,7 @@ mod tests {
         assert_eq!(relaunch(&[opencode_user(&first), opencode_tool(), opencode_user(&first), opencode_said("I need the user.")], 1_120), None);
         let pending = overview::pending(&overview_root);
         assert_eq!(pending.len(), 1, "{pending:?}");
-        assert_eq!(pending[0].body, Body::Ask { question: IDLE_QUESTION.into(), context: "I need the user.".into(), from_reply: false });
+        assert_eq!(pending[0].body, Body::ask(IDLE_QUESTION, "I need the user.", false));
         assert_eq!(relaunch(&[opencode_user("go"), opencode_said("done")], 1_200), None, "it waits on that request");
 
         assert_eq!(relaunch(&[opencode_user("go"), opencode_said("done")], 1_700), None, "the absence ended");
@@ -1485,7 +1485,7 @@ mod tests {
         let overview_root = root.join("overview");
         set(&root, "aaaa-1111", 9_999).unwrap();
         let request = block(&root, &overview_root, "aaaa-1111", Path::new("/work"), " the API key of the bench ", 1_000_000).unwrap();
-        let body = Body::Ask { question: "the API key of the bench".into(), context: BLOCKED_CONTEXT.into(), from_reply: false };
+        let body = Body::ask("the API key of the bench", BLOCKED_CONTEXT, false);
         assert_eq!(request.body, body);
         assert_eq!(overview::pending(&overview_root), vec![request.clone()]);
         assert_eq!(hook_answer(&root, &overview_root, &stop("aaaa-1111"), 1_000), None, "it may stop");

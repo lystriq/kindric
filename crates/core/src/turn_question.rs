@@ -257,7 +257,7 @@ pub fn request_for(input: &str, timeline_tail: &str, pending: &[Request], away_r
         session_id: session.to_string(),
         cwd: input.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string(),
         asked_at: now,
-        body: Body::Ask { question, context, from_reply: true },
+        body: Body::ask(question, context, true),
     })
 }
 
@@ -318,7 +318,7 @@ mod tests {
     }
 
     fn asked(session: &str) -> Request {
-        Request { id: "1-2".into(), session_id: session.into(), cwd: "/home/u/arcade".into(), asked_at: 1, body: Body::Ask { question: "q".into(), context: "c".into(), from_reply: false } }
+        Request { id: "1-2".into(), session_id: session.into(), cwd: "/home/u/arcade".into(), asked_at: 1, body: Body::ask("q", "c", false) }
     }
 
     #[test]
@@ -442,11 +442,11 @@ mod tests {
         let tail = end("blocked", "Quelle couleur ?", "Le menu est prêt. Quelle couleur ?");
         let request = request_for(&stop(), &tail, &[], &no_marks(), 1_800_000_000_123).unwrap();
         assert_eq!((request.session_id.as_str(), request.cwd.as_str(), request.asked_at), (SESSION, "/home/u/arcade", 1_800_000_000));
-        assert_eq!(request.body, Body::Ask { question: "Quelle couleur ?".into(), context: "Le menu est prêt.".into(), from_reply: true });
+        assert_eq!(request.body, Body::ask("Quelle couleur ?", "Le menu est prêt.", true));
         assert!(request.id.starts_with("1800000000123-"));
         let written = serde_json::to_string(&request).unwrap();
         assert!(written.contains(r#""kind":"ask""#) && written.contains(r#""from_reply":true"#), "{written}");
-        let own = Body::Ask { question: "q".into(), context: "c".into(), from_reply: false };
+        let own = Body::ask("q", "c", false);
         assert!(!serde_json::to_string(&own).unwrap().contains("from_reply"), "a kindric ask is written as before");
     }
 
@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn the_question_of_an_earlier_reply_is_replaced_and_goes_at_the_next_stop() {
         let mut earlier = asked(SESSION);
-        earlier.body = Body::Ask { question: "Fix prêt : lancer les commandes git".into(), context: "c".into(), from_reply: true };
+        earlier.body = Body::ask("Fix prêt : lancer les commandes git", "c", true);
         let mut other = earlier.clone();
         other.session_id = "bbbb-2222".into();
         let pending = [earlier.clone(), other, asked("cccc-3333")];

@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askedLine, canSetAside, choiceOfKey, handledOf, nextRound, queueOf, saidOf } from "./queue-board.js";
+import { askedLine, canSetAside, choiceOfKey, handledOf, nextRound, offeredBy, offeredByKey, queueOf, saidOf } from "./queue-board.js";
 
 const ask = (id, at, question = "Je fusionne ?") => ({ id, session_id: `s-${id}`, asked_at: at, kind: "ask", question, context: "c", from_reply: true });
 const permission = (id, at) => ({ id, session_id: `s-${id}`, asked_at: at, kind: "permission", tool: "Bash", input: { command: "cargo build", description: "Build" } });
@@ -59,4 +59,24 @@ test("a digit picks an option of a question asked alone, the one after the last 
   const two = choices("b", 1, [{ question: "A ?", options: [{ label: "1" }] }, { question: "B ?", options: [{ label: "2" }] }]);
   assert.equal(choiceOfKey(two, "1"), null, "several questions: picked with the mouse");
   assert.equal(choiceOfKey(permission("c", 1), "1"), null);
+});
+
+test("one click answers the choices of a kindric ask and a question with a single answer", () => {
+  const offered = [{ label: "Left", why: "Room.", image: "a.1.png" }, { label: "Top" }];
+  assert.deepEqual(offeredBy({ ...ask("a", 1), choices: offered }), offered);
+  assert.equal(offeredBy(ask("a", 1)), null, "a question without choices keeps its field alone");
+  const color = { question: "Red or blue?", options: [{ label: "Red", description: "Warm" }, { label: "Blue" }] };
+  assert.deepEqual(offeredBy(choices("b", 1, [color])), [{ label: "Red", why: "Warm" }, { label: "Blue", why: undefined }]);
+  assert.equal(offeredBy(choices("c", 1, [{ ...color, multiSelect: true }])), null, "several answers are sent together");
+  assert.equal(offeredBy(choices("d", 1, [color, color])), null);
+  assert.equal(offeredBy(choices("e", 1, [])), null);
+  assert.equal(offeredBy(permission("f", 1)), null);
+});
+
+test("a digit marks an answer offered, the one after the last goes to the field", () => {
+  const request = { ...ask("a", 1), choices: [{ label: "Left" }, { label: "Top" }] };
+  assert.deepEqual(offeredByKey(request, "2"), { label: "Top" });
+  assert.deepEqual(offeredByKey(request, "3"), { other: true });
+  for (const key of ["0", "4", "x", "Enter"]) assert.equal(offeredByKey(request, key), null, key);
+  assert.equal(offeredByKey(ask("b", 1), "1"), null);
 });
