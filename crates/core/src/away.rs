@@ -395,10 +395,132 @@ pub fn user_words(session: &str, minutes: Option<u32>) -> String {
 /// A shell command cut into its simple commands (split on `;`, `&`, `|`, new lines, parentheses
 /// and backquotes, so that `(…)`, `$(…)` and `` `…` `` count as commands of their own), each into
 /// its words, quotes taken off. Quoted text is one word and never splits: `git commit -m "a; rm b"`
-/// is one command. Not a shell: what `sh -c` and `eval` run is read again by `what_waits`. The text
+/// is one command; what `"$(…)"` runs inside quotes comes after the command that holds it.
+/// Comments go. Not a shell: what `sh -c` and `eval` run is read again by `what_waits`. The text
 /// of a here-document is no command, unless a shell reads it (`without_documents`).
 pub(crate) fn simple_commands(line: &str) -> Vec<Vec<String>> {
-    cut_commands(&without_documents(line))
+    commands_within(line, 0)
+}
+
+/// `"$(… "$(…)" …)"` is read this deep at most.
+const SUBSTITUTION_DEPTH: usize = 8;
+
+fn commands_within(line: &str, depth: usize) -> Vec<Vec<String>> {
+    cut_commands(&without_documents(line), depth)
+}
+
+/// Whether a `\` before `next` takes it as it is. On Windows a `\` between the names of a path
+/// stays, so that a path given as Windows writes it is still read.
+fn is_escaped(next: char) -> bool {
+    !cfg!(windows) || next.is_whitespace() || "\\\"'`$;&|<>()#*?![]{}".contains(next)
+}
+
+/// Whether a `\` inside double quotes takes `next` as it is; before anything else it is a `\`.
+fn is_escaped_in_quotes(next: char) -> bool {
+    matches!(next, '"' | '\\' | '$' | '`' | '\n')
+}
+
+/// Whether `text`, inside double quotes, starts with a command the shell runs, and the length of
+/// all of it with that of the mark that opens it: `$(…)` or a pair of backquotes. `$((…))` is a sum.
+fn substitution(text: &str) -> Option<(usize, usize)> {
+    if text.starts_with("$(") && !text.starts_with("$((") {
+        return substitution_end(&text[2..]).map(|end| (2 + end + 1, 2));
+    }
+    let inside = text.strip_prefix('`')?;
+    let mut escaped = false;
+    for (at, character) in inside.char_indices() {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '`' => return Some((1 + at + 1, 1)),
+            _ => {},
+        }
+    }
+    None
+}
+
+/// Where the `)` that closes a `$(` is in `text`, which starts just after it: past the quotes, the
+/// comments and the here-documents, which may hold a `)` of their own.
+fn substitution_end(text: &str) -> Option<usize> {
+    // What is open, the last on top: `(` or `"`.
+    let mut open = vec!['('];
+    let mut waiting: Vec<Document> = Vec::new();
+    let mut before = '(';
+    let mut at = 0;
+    while let Some(character) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let next = at + character.len_utf8();
+        let after_next = || text[next..].chars().next().map_or(next, |escaped| next + escaped.len_utf8());
+        if open.last() == Some(&'"') {
+            at = match character {
+                '\\' => after_next(),
+                '"' => {
+                    open.pop();
+                    next
+                },
+                '$' if rest.starts_with("$(") => {
+                    open.push('(');
+                    next + 1
+                },
+                _ => next,
+            };
+            before = character;
+            continue;
+        }
+        at = match character {
+            '\\' => after_next(),
+            '\'' => next + text[next..].find('\'')? + 1,
+            '#' if starts_a_word(before) => at + rest.find('\n').unwrap_or(rest.len()),
+            '<' if rest.starts_with("<<<") => at + 3,
+            '<' if rest.starts_with("<<") => match document_mark(&rest[2..]) {
+                Some((document, length)) => {
+                    waiting.push(document);
+                    at + 2 + length
+                },
+                None => at + 2,
+            },
+            '\n' if !waiting.is_empty() => {
+                let after = documents_end(&text[next..], &std::mem::take(&mut waiting))?;
+                next + after
+            },
+            '"' | '(' => {
+                open.push(character);
+                next
+            },
+            ')' => {
+                open.pop();
+                if open.is_empty() {
+                    return Some(at);
+                }
+                next
+            },
+            _ => next,
+        };
+        before = character;
+    }
+    None
+}
+
+/// Whether what follows `before`, outside quotes, starts a word: a `#` there opens a comment.
+fn starts_a_word(before: char) -> bool {
+    before.is_whitespace() || matches!(before, ';' | '&' | '|' | '(' | ')')
+}
+
+/// The length of the texts of `documents` in `text`, which starts with the first, their end words
+/// included; nothing when one has no end.
+fn documents_end(text: &str, documents: &[Document]) -> Option<usize> {
+    let mut at = 0;
+    for document in documents {
+        loop {
+            let rest = text.get(at..).filter(|rest| !rest.is_empty())?;
+            let line = rest.split('\n').next().unwrap_or(rest);
+            at = (at + line.len() + 1).min(text.len());
+            if document.ends_at(line) {
+                break;
+            }
+        }
+    }
+    Some(at)
 }
 
 /// Words of a line whose here-document may be run: the shells, what hands them a text or runs one
@@ -411,6 +533,12 @@ struct Document {
     end: String,
     tabs: bool,
     expanded: bool,
+}
+
+impl Document {
+    fn ends_at(&self, line: &str) -> bool {
+        (if self.tabs { line.trim_start_matches('\t') } else { line }) == self.end
+    }
 }
 
 /// The here-document whose mark `<<` comes just before `text`, and the length of the rest of it.
@@ -451,8 +579,7 @@ fn past_documents<'a>(text: &'a str, documents: &[Document]) -> Option<&'a str> 
             }
             let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
             rest = after;
-            let word = if document.tabs { line.trim_start_matches('\t') } else { line };
-            if word == document.end {
+            if document.ends_at(line) {
                 break;
             }
             if document.expanded && (line.contains("$(") || line.contains('`')) {
@@ -467,21 +594,35 @@ fn past_documents<'a>(text: &'a str, documents: &[Document]) -> Option<&'a str> 
 /// the next command of a pipe. When in doubt, their text is read as commands.
 fn runs_documents(line: &str) -> bool {
     line.trim_end().ends_with(['|', '\\'])
-        || cut_commands(line).iter().flatten().any(|word| DOCUMENT_READERS.contains(&word.rsplit('/').next().unwrap_or(word)))
+        || cut_commands(line, 0).iter().flatten().any(|word| DOCUMENT_READERS.contains(&word.rsplit('/').next().unwrap_or(word)))
 }
 
-/// `command` without the text of its here-documents, which is data: a note that says "git push"
-/// pushes nothing, and an apostrophe in it opens no quote.
+/// `command` without its comments nor the text of its here-documents, which is data: a note that
+/// says "git push" pushes nothing, and an apostrophe in it opens no quote.
 fn without_documents(command: &str) -> String {
     let mut kept = String::with_capacity(command.len());
     let mut line_start = 0;
     let mut waiting: Vec<Document> = Vec::new();
     let mut quote: Option<char> = None;
+    let mut before = '\n';
     let mut rest = command;
     while let Some(character) = rest.chars().next() {
-        if quote.is_none() && rest.starts_with("<<<") {
-            kept.push_str("<<<");
-            rest = &rest[3..];
+        // What goes as it is, in one piece: an escaped character, a command inside quotes, whose
+        // own here-documents are read with it.
+        let whole = match (quote, character) {
+            (None, '\\') | (Some('"'), '\\') => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+            (Some('"'), '$' | '`') => substitution(rest).map_or(0, |(length, _)| length),
+            (None, '<') if rest.starts_with("<<<") => 3,
+            _ => 0,
+        };
+        if whole > 0 {
+            kept.push_str(&rest[..whole]);
+            rest = &rest[whole..];
+            before = character;
+            continue;
+        }
+        if quote.is_none() && character == '#' && starts_a_word(before) {
+            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
             continue;
         }
         if quote.is_none()
@@ -491,10 +632,12 @@ fn without_documents(command: &str) -> String {
             kept.push_str(mark);
             waiting.push(document);
             rest = after;
+            before = '<';
             continue;
         }
         kept.push(character);
         rest = &rest[character.len_utf8()..];
+        before = character;
         match (quote, character) {
             (Some(open), _) if character == open => quote = None,
             (None, '\'' | '"') => quote = Some(character),
@@ -514,43 +657,104 @@ fn without_documents(command: &str) -> String {
     kept
 }
 
-fn cut_commands(line: &str) -> Vec<Vec<String>> {
-    let mut commands = Vec::new();
-    let mut words: Vec<String> = Vec::new();
-    let mut word = String::new();
-    let mut in_word = false;
-    let mut quote: Option<char> = None;
-    fn end_word(word: &mut String, in_word: &mut bool, words: &mut Vec<String>) {
-        if *in_word {
-            words.push(std::mem::take(word));
-            *in_word = false;
+/// The words of a simple command being read.
+#[derive(Default)]
+struct Words {
+    done: Vec<String>,
+    word: String,
+    in_word: bool,
+}
+
+impl Words {
+    fn push(&mut self, character: char) {
+        self.word.push(character);
+        self.in_word = true;
+    }
+
+    fn end_word(&mut self) {
+        if self.in_word {
+            self.done.push(std::mem::take(&mut self.word));
+            self.in_word = false;
         }
     }
-    for character in line.chars() {
-        match (quote, character) {
-            (Some(open), _) if character == open => quote = None,
-            (Some(_), _) => word.push(character),
-            (None, '\'' | '"') => {
-                quote = Some(character);
-                in_word = true;
+}
+
+/// See `simple_commands`; a redirection is a word of its own, its file with it when nothing is
+/// between them: `>file`, `2>&1`, `&>` then `file`.
+fn cut_commands(line: &str, depth: usize) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut inside = Vec::new();
+    let mut words = Words::default();
+    let mut quote: Option<char> = None;
+    // The last character, unless it was quoted or escaped.
+    let mut before = '\n';
+    let mut rest = line;
+    while let Some(character) = rest.chars().next() {
+        let previous = std::mem::replace(&mut before, character);
+        let next = rest[character.len_utf8()..].chars().next();
+        if quote == Some('"')
+            && depth < SUBSTITUTION_DEPTH
+            && let Some((length, mark)) = substitution(rest)
+        {
+            inside.extend(commands_within(&rest[mark..length - 1], depth + 1));
+            words.word.push_str(&rest[..length]);
+            rest = &rest[length..];
+            continue;
+        }
+        rest = &rest[character.len_utf8()..];
+        match (quote, character, next) {
+            (Some(open), _, _) if character == open => {
+                quote = None;
+                before = 'x';
             },
-            (None, ';' | '&' | '|' | '\n' | '(' | ')' | '`') => {
-                end_word(&mut word, &mut in_word, &mut words);
-                if !words.is_empty() {
-                    commands.push(std::mem::take(&mut words));
+            (None, '\\', Some(escaped)) if is_escaped(escaped) => {
+                rest = &rest[escaped.len_utf8()..];
+                before = 'x';
+                // A line that goes on with the next.
+                if escaped != '\n' {
+                    words.push(escaped);
                 }
             },
-            (None, c) if c.is_whitespace() => end_word(&mut word, &mut in_word, &mut words),
-            (None, c) => {
-                word.push(c);
-                in_word = true;
+            (Some('"'), '\\', Some(escaped)) if is_escaped_in_quotes(escaped) => {
+                rest = &rest[escaped.len_utf8()..];
+                if escaped != '\n' {
+                    words.push(escaped);
+                }
             },
+            (Some(_), _, _) => words.word.push(character),
+            (None, '\'' | '"', _) => {
+                quote = Some(character);
+                words.in_word = true;
+            },
+            // `&>file`, and the `&` of `2>&1`, the `|` of `>|file`.
+            (None, '&', Some('>')) => {
+                words.end_word();
+                words.push(character);
+            },
+            (None, '&' | '|', _) if previous == '>' => words.push(character),
+            (None, '>', _) => {
+                // The number before it says what goes to the file.
+                if !matches!(previous, '>' | '&') && !words.word.chars().all(|digit| digit.is_ascii_digit()) {
+                    words.end_word();
+                }
+                words.push(character);
+            },
+            (None, ';' | '&' | '|' | '\n' | '(' | ')' | '`', _) => {
+                words.end_word();
+                if !words.done.is_empty() {
+                    commands.push(std::mem::take(&mut words.done));
+                    commands.append(&mut inside);
+                }
+            },
+            (None, c, _) if c.is_whitespace() => words.end_word(),
+            (None, c, _) => words.push(c),
         }
     }
-    end_word(&mut word, &mut in_word, &mut words);
-    if !words.is_empty() {
-        commands.push(words);
+    words.end_word();
+    if !words.done.is_empty() {
+        commands.push(words.done);
     }
+    commands.append(&mut inside);
     commands
 }
 
@@ -563,25 +767,25 @@ struct Wrapper {
 }
 
 const WRAPPERS: [Wrapper; 15] = [
-    Wrapper { name: "sudo", with_value: &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"], positional: 0 },
+    Wrapper { name: "sudo", with_value: &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "--user", "--group", "--chdir", "--host", "--prompt"], positional: 0 },
     Wrapper { name: "doas", with_value: &["-u", "-C"], positional: 0 },
-    Wrapper { name: "env", with_value: &["-u", "-C"], positional: 0 },
+    Wrapper { name: "env", with_value: &["-u", "-C", "--unset", "--chdir"], positional: 0 },
     Wrapper { name: "command", with_value: &[], positional: 0 },
     Wrapper { name: "exec", with_value: &["-a"], positional: 0 },
     Wrapper { name: "nohup", with_value: &[], positional: 0 },
-    Wrapper { name: "time", with_value: &["-f", "-o"], positional: 0 },
-    Wrapper { name: "nice", with_value: &["-n"], positional: 0 },
-    Wrapper { name: "ionice", with_value: &["-c", "-n", "-p"], positional: 0 },
-    Wrapper { name: "timeout", with_value: &["-k", "-s"], positional: 1 },
-    Wrapper { name: "xargs", with_value: &["-n", "-P", "-I", "-d", "-L", "-s", "-E", "-a"], positional: 0 },
-    Wrapper { name: "stdbuf", with_value: &["-i", "-o", "-e"], positional: 0 },
+    Wrapper { name: "time", with_value: &["-f", "-o", "--format", "--output"], positional: 0 },
+    Wrapper { name: "nice", with_value: &["-n", "--adjustment"], positional: 0 },
+    Wrapper { name: "ionice", with_value: &["-c", "-n", "-p", "--class", "--classdata", "--pid"], positional: 0 },
+    Wrapper { name: "timeout", with_value: &["-k", "-s", "--kill-after", "--signal"], positional: 1 },
+    Wrapper { name: "xargs", with_value: &["-n", "-P", "-I", "-d", "-L", "-s", "-E", "-a", "--max-args", "--max-procs", "--delimiter", "--max-chars", "--arg-file"], positional: 0 },
+    Wrapper { name: "stdbuf", with_value: &["-i", "-o", "-e", "--input", "--output", "--error"], positional: 0 },
     Wrapper { name: "setsid", with_value: &[], positional: 0 },
-    Wrapper { name: "watch", with_value: &["-n", "-d"], positional: 0 },
-    Wrapper { name: "flock", with_value: &["-w", "-E"], positional: 1 },
+    Wrapper { name: "watch", with_value: &["-n", "--interval"], positional: 0 },
+    Wrapper { name: "flock", with_value: &["-w", "-E", "--wait", "--timeout", "--conflict-exit-code"], positional: 1 },
 ];
 
-/// Shell words that come before a command without being one: `{ …; }`, `! …`, `then …`, `do …`.
-const SHELL_WORDS: [&str; 6] = ["{", "}", "!", "then", "do", "else"];
+/// Shell words that come before a command without being one: `{ …; }`, `! …`, `then …`, `do …`, `if …`.
+const SHELL_WORDS: [&str; 10] = ["{", "}", "!", "then", "do", "else", "if", "elif", "while", "until"];
 
 /// The words of a wrapper's command, past the wrapper's options, their values and the words it
 /// takes first.
@@ -606,10 +810,14 @@ fn past_wrapper<'a>(wrapper: &Wrapper, args: &'a [String]) -> &'a [String] {
 }
 
 /// The program a simple command runs, past wrappers (`sudo`, `timeout 60`, `xargs -n 1`…),
-/// shell words (`{`, `!`, `then`) and `VAR=value`, with its arguments.
+/// shell words (`{`, `!`, `then`), `VAR=value` and redirections, with its arguments.
 pub(crate) fn program(words: &[String]) -> Option<(&str, &[String])> {
     let mut rest = words;
     while let Some((first, after)) = rest.split_first() {
+        if let Some(target) = redirection(first) {
+            rest = if target.is_empty() { after.get(1..).unwrap_or(&[]) } else { after };
+            continue;
+        }
         // `VAR=value` before the program: the environment it runs with, the account among it.
         let assignment = first.split_once('=').is_some_and(|(variable, _)| !variable.is_empty() && !variable.contains('/') && !first.starts_with('-'));
         if assignment {
@@ -630,13 +838,20 @@ pub(crate) fn program(words: &[String]) -> Option<(&str, &[String])> {
     None
 }
 
-/// git's subcommand and its arguments: the first word that is not an option, past `-C <dir>`
-/// and `-c <setting>`.
+/// What `word` sends its output to, when it is a redirection (`>file`, `2>>file`, `&>file`, `>|file`,
+/// `>&1`): empty when the file is the next word.
+fn redirection(word: &str) -> Option<&str> {
+    let target = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&').strip_prefix('>')?;
+    Some(target.strip_prefix('>').unwrap_or(target).trim_start_matches(['|', '&']))
+}
+
+/// git's subcommand and its arguments: the first word that is not an option, past `-C <dir>`,
+/// `-c <setting>` and the like.
 pub(crate) fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         match arg.as_str() {
-            "-C" | "-c" => index += 2,
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => index += 2,
             option if option.starts_with('-') => index += 1,
             sub => return Some((sub, args.get(index + 1..).unwrap_or(&[]))),
         }
@@ -645,7 +860,7 @@ pub(crate) fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
 }
 
 /// What a git command does that waits for the user, if anything. `pull` merges what it fetched;
-/// `reset --hard`, `stash drop`, `restore` throw away work not committed.
+/// `reset --hard`, `stash drop`, `restore`, `checkout -- <file>` throw away work not committed.
 fn git_waits(sub: &str, args: &[String]) -> Option<&'static str> {
     let has = |word: &str| args.iter().any(|arg| arg == word);
     let first = args.iter().find(|arg| !arg.starts_with('-')).map(String::as_str);
@@ -657,6 +872,8 @@ fn git_waits(sub: &str, args: &[String]) -> Option<&'static str> {
         "worktree" if first == Some("remove") => Some("deleting"),
         "reset" if has("--hard") => Some("deleting"),
         "stash" if matches!(first, Some("drop" | "clear")) => Some("deleting"),
+        "checkout" if has("--") || has("-f") || has("--force") || matches!(first, Some("." | "./")) => Some("deleting"),
+        "switch" if has("-f") || has("--force") || has("--discard-changes") => Some("deleting"),
         // Only the index is put back with --staged alone: the files stay as they are.
         "restore" if !((has("--staged") || has("-S")) && !has("--worktree") && !has("-W")) => Some("deleting"),
         _ => None,
@@ -1310,5 +1527,73 @@ mod tests {
             assert!(!text.contains('\n'), "one line");
         }
         assert!(instruction("aaaa-1111", 5).starts_with(RELAUNCH), "the hook finds its relaunch by it");
+    }
+
+    #[test]
+    fn a_command_is_found_wherever_the_shell_runs_it() {
+        for command in [
+            "if git push; then echo ok; fi",
+            "while ! git push; do sleep 1; done",
+            "true; if false; then :; elif git push; then :; fi",
+            "# don't wait\ngit push",
+            "ls # l'état\ngit push",
+            "echo it\\'s done; git push",
+            "echo \"a\\\"\"; git push",
+            "out=\"$(git push 2>&1)\"",
+            "echo \"state: `git push`\"",
+            "echo \"$(echo \"$(git push)\")\"",
+            "git commit -m \"$(cat <<'EOF'\nIt's (done\nEOF\n)\" && git push",
+            "git \\\n  push",
+            "git --git-dir .git push",
+            "git --work-tree . push",
+            "> out.txt git push",
+            "ls 2>&1 | tail; git push",
+            "watch -d git push",
+        ] {
+            assert_eq!(what_waits(command, 0), Some("pushing"), "{command:?}");
+        }
+        assert_eq!(what_waits("timeout --signal KILL 5 rm -r x", 0), Some("deleting"));
+    }
+
+    #[test]
+    fn text_that_the_shell_does_not_run_is_no_command() {
+        for command in [
+            "ls # git push",
+            "echo \"a # b\"; echo 'c # git push'",
+            "echo \"it \\`git push\\` later\"",
+            "echo '$(git push)'",
+            "git commit -m \"$(cat <<'EOF'\nDon't `git push` yet; $(git push) \"neither\"\nEOF\n)\"",
+            "echo $((1 << 2)); echo \"$((3 + 4))\"",
+            "echo a\\;git push",
+            "echo ${#name} file#1",
+        ] {
+            assert_eq!(what_waits(command, 0), None, "{command:?}");
+        }
+        // Never closed: read as text, without an endless loop or a panic.
+        for broken in ["echo \"$(", "echo \"`", "echo \\", "\"\\", "echo \"$(cat <<EOF\nx", "echo \"$(é 'é"] {
+            let _ = simple_commands(broken);
+        }
+        let _ = simple_commands(&"\"$(".repeat(500));
+    }
+
+    #[test]
+    fn a_redirection_is_a_word_of_its_own() {
+        let words = |command: &str| simple_commands(command);
+        assert_eq!(words("echo x>file"), [["echo", "x", ">file"]]);
+        assert_eq!(words("make &> log && ls"), [vec!["make", "&>", "log"], vec!["ls"]]);
+        assert_eq!(words("make 2>&1 | tail"), [vec!["make", "2>&1"], vec!["tail"]]);
+        assert_eq!(words("echo x >| file"), [["echo", "x", ">|", "file"]]);
+        assert_eq!(words("sleep 1 & ls"), [vec!["sleep", "1"], vec!["ls"]]);
+        assert_eq!(words("echo \"a > b\""), [["echo", "a > b"]]);
+    }
+
+    #[test]
+    fn throwing_away_work_with_checkout_or_switch_waits() {
+        for command in ["git checkout -- .", "git checkout .", "git checkout -f main", "git checkout HEAD -- a.rs", "git switch --discard-changes main"] {
+            assert_eq!(what_waits(command, 0), Some("deleting"), "{command:?}");
+        }
+        for command in ["git checkout main", "git checkout -b fix origin/main", "git switch main"] {
+            assert_eq!(what_waits(command, 0), None, "{command:?}");
+        }
     }
 }
