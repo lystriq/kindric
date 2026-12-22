@@ -96,6 +96,11 @@ impl Rule {
         flattened(command, 0).iter().any(|words| self.matches(&command_text(words)))
     }
 
+    /// Whether the rule goes off for one simple command, given as its program and arguments.
+    pub fn matches_words(&self, name: &str, args: &[String]) -> bool {
+        self.matches(&words_text(name, args))
+    }
+
     /// Whether the rule goes off for `example`, read as what it watches: the hooks' own test.
     pub fn goes_off(&self, example: &str) -> bool {
         match self.on {
@@ -114,9 +119,13 @@ impl Rule {
 /// (`env`, `sudo`, `command`…) the shell reader skips.
 fn command_text(words: &[String]) -> String {
     match program(words) {
-        Some((name, args)) => std::iter::once(name).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" "),
+        Some((name, args)) => words_text(name, args),
         None => words.join(" "),
     }
+}
+
+fn words_text(name: &str, args: &[String]) -> String {
+    std::iter::once(name).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")
 }
 
 fn compile(pattern: &str) -> Result<Regex, regex::Error> {
