@@ -414,7 +414,7 @@ triggers = ["git switch -c fix && git commit -am Fix"]
 ignores = ["git switch -c fix && git commit -am Fix && git switch main"]
 ```
 
-- `command` refuses a shell command when one of its simple commands matches, read as its words through `sudo`, `env`, `sh -c` and `eval`. `write` refuses a file written, by its full path with `/` between folders on every system, with a tool or with `>`, `tee`, `sed -i`, `mv` or `cp`. `prompt` adds the message to what the session reads with your message.
+- `command` refuses a shell command when one of its simple commands matches, read as its words through `sudo`, `env`, `sh -c` and `eval`. `rm`, `rmdir`, `unlink`, `shred`, `mv`, `cp` and `find` are also read with their paths whole, from the folder they run in: a pattern on `/home/you/Documents/` sees `cd ~/Documents && rm x`. `write` refuses a file written, by its full path with `/` between folders on every system, with a tool or with `>`, `tee`, `sed -i`, `mv` or `cp`. `prompt` adds the message to what the session reads with your message.
 - `proposed` reads each code block of the reply that ends a turn, whole. When one matches, the session is told to correct it, once per turn: you see a second, short reply. Text outside code blocks is not read.
 - `proposed` needs a session started after kindric is updated: Claude Code reads its hooks when a session starts.
 - `triggers` must set the rule off and `ignores` must not. `kindric rule check [<folder>]` runs every example of the rules a session in that folder gets (the current folder by default) and exits 1 when one fails or a file cannot be read. A rule with no example in `triggers` fails.
@@ -438,7 +438,7 @@ kindric keeps the files a session made for you (a page, an image, a PDF) when th
 
 | Folder | What it holds |
 | --- | --- |
-| `global/` | Rules for every session |
+| `global/` | Rules for every session. `regles-hooks.toml` holds those kept as hooks: they are applied, not given as text |
 | `setup/` | Notes about this machine, for every session |
 | `perso/` | Personal notes, never given at startup |
 | `skills/<name>/SKILL.md` | Skills a project can ask for |
