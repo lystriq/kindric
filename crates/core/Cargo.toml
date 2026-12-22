@@ -22,3 +22,7 @@ regex = "1"
 toml = "1"
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The parent of the MCP server, the Claude Code process whose file names the session (mcp.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }

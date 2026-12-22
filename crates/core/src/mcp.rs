@@ -111,8 +111,45 @@ fn parent_pid() -> Option<u32> {
     Some(std::os::unix::process::parent_id())
 }
 
-/// The standard library does not tell it on Windows: the session keeps its first id there.
-#[cfg(not(unix))]
+/// The standard library does not tell it on Windows: read in the system's list of processes.
+#[cfg(windows)]
+fn parent_pid() -> Option<u32> {
+    parent_of(std::process::id())
+}
+
+/// The parent of process `pid`, from a snapshot of the running processes; None when the system
+/// does not give it.
+#[cfg(windows)]
+fn parent_of(pid: u32) -> Option<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let size = u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).ok()?;
+    // SAFETY: the snapshot is a handle owned here and closed below; the entry is a plain struct
+    // whose size is set as the functions require, and they only write into it.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry = PROCESSENTRY32W { dwSize: size, ..Default::default() };
+        let mut found = None;
+        let mut more = Process32FirstW(snapshot, &raw mut entry) != 0;
+        while more {
+            if entry.th32ProcessID == pid {
+                found = Some(entry.th32ParentProcessID);
+                break;
+            }
+            more = Process32NextW(snapshot, &raw mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
+
+/// Neither Unix nor Windows: the session keeps its first id.
+#[cfg(not(any(unix, windows)))]
 fn parent_pid() -> Option<u32> {
     None
 }
@@ -1027,6 +1064,24 @@ mod tests {
         assert!(text(&read).contains("not from the user"));
         assert_eq!(text(&call(&lystriq, "read_messages", json!({}))), "No new messages.");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The server finds the Claude Code process that started it, so that it follows the session
+    /// after a /clear on Windows too.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_started_here_has_this_process_as_its_parent() {
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("ping starts");
+        let parent = parent_of(child.id());
+        child.kill().expect("ping stops");
+        child.wait().expect("ping ends");
+        assert_eq!(parent, Some(std::process::id()));
+        assert!(parent_pid().is_some(), "this test process has a parent too");
+        assert_eq!(parent_of(u32::MAX), None, "no such process");
     }
 
     #[test]
