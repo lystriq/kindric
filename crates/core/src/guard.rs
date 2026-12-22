@@ -39,6 +39,8 @@ pub struct Guard {
     pub rules: Vec<Rule>,
     /// Where a new rule goes: the file of the deepest zone holding the folder, or `global/`'s.
     pub rule_file: Option<PathBuf>,
+    /// The rules that do not run, and why: the session tells the user.
+    pub rule_problems: Vec<String>,
 }
 
 impl Guard {
@@ -96,9 +98,7 @@ impl Guard {
         }
         let mut cwd = cwd;
         for words in flattened(command, 0) {
-            let Some((name, args)) = program(&words) else {
-                continue;
-            };
+            let (name, args) = program(&words).unwrap_or(("", &[]));
             if matches!(name, "cd" | "pushd") {
                 cwd = self.folder_after_cd(args, cwd.as_deref());
                 continue;
@@ -108,7 +108,7 @@ impl Guard {
             {
                 return Some(rule_refusal(rule));
             }
-            for target in written_files(name, args) {
+            for target in written_files(&words, name, args) {
                 if let Some(refusal) = self.written_by_a_rule(&self.resolve(&target, cwd.as_deref())) {
                     return Some(refusal);
                 }
@@ -126,15 +126,17 @@ impl Guard {
         if let Some(file) = self.rule_file.as_deref().filter(|_| rules::asks_for_a_rule(message)) {
             notices.push(rules::rule_request_notice(file));
         }
+        if !self.rule_problems.is_empty() {
+            notices.push(rules::problems_notice(&self.rule_problems));
+        }
         (!notices.is_empty()).then(|| notices.join("\n\n"))
     }
 
     fn command_refusal(&self, command: &str, cwd: Option<PathBuf>) -> Option<String> {
         let mut cwd = cwd;
         for words in flattened(command, 0) {
-            let Some((name, args)) = program(&words) else {
-                continue;
-            };
+            // A redirection alone (`> file`) runs no program, and still empties the file.
+            let (name, args) = program(&words).unwrap_or(("", &[]));
             if let Some(server) = model_server(name, args) {
                 return Some(format!(
                     "Refused by kindric's guard: {server} is started only by its systemd unit, which loads one model at a time. \
@@ -172,7 +174,7 @@ impl Guard {
                      ends with `git switch main`, so the copy stays on main)."
                 ));
             }
-            for target in written_files(name, args) {
+            for target in written_files(&words, name, args) {
                 let path = self.resolve(&target, cwd.as_deref());
                 if let Some(decision) = self.existing_decision(&path) {
                     return Some(decision_refusal(&decision));
@@ -411,7 +413,9 @@ fn git_reads(sub: &str, args: &[String]) -> bool {
     let first = first_word(args);
     match sub {
         "status" | "log" | "diff" | "show" | "blame" | "shortlog" | "describe" | "grep" | "ls-files" | "ls-tree" | "ls-remote"
-        | "cat-file" | "rev-parse" | "rev-list" | "merge-base" | "fetch" | "help" | "version" | "whatchanged" | "check-ignore" => true,
+        | "cat-file" | "rev-parse" | "rev-list" | "merge-base" | "fetch" | "help" | "version" | "whatchanged" | "check-ignore"
+        | "for-each-ref" | "show-ref" | "name-rev" | "diff-tree" | "diff-index" | "diff-files" | "count-objects" | "range-diff" | "cherry"
+        | "check-attr" | "var" => true,
         "reflog" => matches!(first, None | Some("show")),
         "branch" => {
             let writes = has_any(&[
@@ -429,36 +433,48 @@ fn git_reads(sub: &str, args: &[String]) -> bool {
         "stash" => matches!(first, Some("list" | "show")),
         "worktree" => first == Some("list"),
         "remote" => matches!(first, None | Some("show" | "get-url")),
-        "config" => has_any(&["--get", "--get-all", "--get-regexp", "--list", "-l"]) || matches!(first, Some("get" | "list")),
+        "config" => has_any(&["--get", "--get-all", "--get-regexp", "--list", "-l"]) || matches!(first, Some("get" | "list")) || reads_one_setting(args),
         _ => false,
     }
 }
 
-/// The files a simple command writes over: after `>` (not `>>`), with `tee` without `-a`, with
-/// `sed -i`, and the destination of `mv` or `cp` (a folder takes the file's name).
-fn written_files(name: &str, args: &[String]) -> Vec<String> {
+/// Whether `git config` with `args` only names a setting: `git config user.name`, `--global` or not.
+fn reads_one_setting(args: &[String]) -> bool {
+    let (options, names): (Vec<&String>, Vec<&String>) = args.iter().partition(|arg| arg.starts_with('-'));
+    names.len() == 1 && names[0].contains('.') && options.iter().all(|option| matches!(option.as_str(), "--global" | "--local" | "--system"))
+}
+
+/// The files the redirections of a simple command write over: after `>`, `2>`, `&>`, `>|` or `>&`,
+/// not `>>`, nor another output (`2>&1`).
+fn redirected_files(words: &[String]) -> Vec<String> {
     let mut found = Vec::new();
-    let mut words = args.iter().peekable();
-    while let Some(word) = words.next() {
-        let redirect = word.trim_start_matches(['1', '2', '&']);
-        if let Some(target) = redirect.strip_prefix('>') {
-            if target.starts_with('>') {
-                continue;
-            }
-            let target = target.trim_start_matches('|');
-            match (target.is_empty(), words.peek()) {
-                (false, _) => found.push(target.to_string()),
-                (true, Some(next)) => found.push((*next).clone()),
-                (true, None) => {},
-            }
+    for (at, word) in words.iter().enumerate() {
+        let Some(target) = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&').strip_prefix('>') else {
+            continue;
+        };
+        let output = target.strip_prefix('&').is_some_and(|output| output == "-" || output.starts_with(|c: char| c.is_ascii_digit()));
+        if target.starts_with('>') || output {
+            continue;
         }
+        let target = target.trim_start_matches(['|', '&']);
+        let file = if target.is_empty() { words.get(at + 1).map(String::as_str) } else { Some(target) };
+        found.extend(file.map(str::to_string));
     }
+    found
+}
+
+/// The files a simple command writes over: those of its redirections, with `tee` without `-a`, with
+/// `sed -i` or `truncate`, and the destination of `mv` or `cp` (a folder takes the file's name).
+/// `words` is the whole command, `name` and `args` its program.
+fn written_files(words: &[String], name: &str, args: &[String]) -> Vec<String> {
+    let mut found = redirected_files(words);
     let positional: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-') && !arg.contains('>')).collect();
     match name {
         "tee" if !args.iter().any(|arg| arg == "-a" || arg == "--append") => found.extend(positional.into_iter().cloned()),
         "sed" if args.iter().any(|arg| arg.starts_with("--in-place") || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('i'))) => {
             found.extend(positional.into_iter().cloned());
         },
+        "truncate" => found.extend(positional.into_iter().cloned()),
         "mv" | "cp" => {
             if let [sources @ .., destination] = positional.as_slice() {
                 found.push((*destination).clone());
@@ -532,12 +548,12 @@ pub fn run_hook(node: bool) {
         (Some(memory), Some(home), Some(cwd)) if !node => rules::files_for(memory, &cwd, home),
         _ => Vec::new(),
     };
-    let (found, _) = rules::load(&files);
+    let (found, problems) = rules::load(&files);
     let builtin = is_on(paths.as_ref(), node);
     if !builtin && found.is_empty() && files.is_empty() {
         return;
     }
-    let guard = Guard { memory, home, away: is_away(&input), node, builtin, rules: found, rule_file: files.first().cloned() };
+    let guard = Guard { memory, home, away: is_away(&input), node, builtin, rules: found, rule_file: files.first().cloned(), rule_problems: problems };
     if let Some(answer) = hook_answer(&guard, &input) {
         println!("{answer}");
     }
@@ -556,7 +572,7 @@ mod tests {
     }
 
     fn guard(away: bool) -> Guard {
-        Guard { memory: None, home: None, away, node: false, builtin: true, rules: Vec::new(), rule_file: None }
+        Guard { memory: None, home: None, away, node: false, builtin: true, rules: Vec::new(), rule_file: None, rule_problems: Vec::new() }
     }
 
     fn bash(command: &str) -> Value {
@@ -653,7 +669,7 @@ ignores = ["git switch -c x && git push && git switch main"]
 "#;
 
     fn proposed_guard() -> Guard {
-        let rules = rules::parse(PROPOSED_RULES, Path::new("/m/regles-hooks.toml")).unwrap();
+        let rules = rules::parse(PROPOSED_RULES, Path::new("/m/regles-hooks.toml")).unwrap().0;
         assert!(rules.iter().all(|rule| rules::failures(rule).is_empty()));
         Guard { builtin: false, rules, ..guard(false) }
     }
@@ -928,7 +944,7 @@ ignores = ["git switch -c x && git push && git switch main"]
     }
 
     fn with_rules(text: &str) -> Guard {
-        let rules = rules::parse(text, Path::new("/m/regles-hooks.toml")).unwrap();
+        let rules = rules::parse(text, Path::new("/m/regles-hooks.toml")).unwrap().0;
         Guard { builtin: false, rules, rule_file: Some(PathBuf::from("/m/projets/app/regles-hooks.toml")), ..guard(false) }
     }
 
@@ -982,5 +998,41 @@ message = "Say in one line what you understood."
         assert_eq!(answer["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
         assert!(answer["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("`short`"));
         assert_eq!(hook_answer(&guard, &prompt("oui").to_string()), None, "nothing to say");
+    }
+
+    #[test]
+    fn a_decision_is_written_over_by_no_redirection() {
+        let (root, guard) = memory("redirections");
+        let folder = root.join("memory/projets/app/decisions");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("2026-01-01-9.md");
+        fs::write(&file, "x").unwrap();
+        let file = slashed(&file);
+        for command in ["echo x > F", "echo x>F", "echo x &> F", "echo x &>F", "echo x >| F", "> F", ">F", "make 2>F", "truncate -s 0 F", "echo x >&F"] {
+            let command = command.replace('F', &format!("'{file}'"));
+            assert!(guard.command_refusal(&command, None).is_some_and(|refusal| refusal.contains("decision")), "{command}");
+        }
+        for command in ["cat F 2>&1", "echo x >> F.new", "cat F >&2", "cat F > /dev/null", "cat <F"] {
+            let command = command.replace('F', &format!("'{file}'"));
+            assert!(guard.command_refusal(&command, None).is_none(), "{command}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn git_commands_that_only_read_pass() {
+        for command in ["git for-each-ref refs/heads", "git show-ref", "git config user.name", "git config --global user.name", "git diff-tree HEAD"] {
+            assert!(guard(false).command_refusal(command, None).is_none(), "{command}");
+        }
+        for command in ["git config user.name Louis", "git config --unset user.name", "git config --edit", "if git push; then ls; fi"] {
+            assert!(guard(false).command_refusal(command, None).is_some(), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_rule_that_does_not_run_is_said_with_the_users_message() {
+        let guard = Guard { rule_problems: vec!["/m/regles-hooks.toml: rule `bad`: pattern".into()], ..guard(false) };
+        let context = guard.prompt_context(&serde_json::json!({ "prompt": "go" })).unwrap();
+        assert!(context.contains("rule `bad`"), "{context}");
     }
 }

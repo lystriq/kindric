@@ -383,7 +383,7 @@ kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreTool
 
 ### Your rules as hooks
 
-A rule you ask a session for is kept as a hook, not as a line of text it may forget. It goes in `regles-hooks.toml`, in the memory's `global/` folder for every project, or in a zone (`projets/<zone>/`) for the sessions in its folders. These rules apply whether the guard is on or not.
+A rule you ask a session for is kept as a hook, not as a line of text it may forget. It goes in `regles-hooks.toml`, in the memory's `global/` folder for every project, or in a zone (`projets/<zone>/`) for the sessions in its folders. These rules apply whether the guard is on or not. A rule that cannot be read does not stop the others: the session tells you which one, and why.
 
 ```toml
 [[rule]]

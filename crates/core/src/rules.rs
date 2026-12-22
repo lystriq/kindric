@@ -41,7 +41,7 @@ pub enum On {
 #[serde(deny_unknown_fields)]
 struct RulesFile {
     #[serde(default)]
-    rule: Vec<RawRule>,
+    rule: Vec<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -132,33 +132,47 @@ fn compile(pattern: &str) -> Result<Regex, regex::Error> {
     RegexBuilder::new(pattern).case_insensitive(true).build()
 }
 
-/// The rules of `text`, read from `source`, or what is wrong with it.
-pub fn parse(text: &str, source: &Path) -> Result<Vec<Rule>, String> {
+/// The rules of `text`, read from `source`, and what is wrong with the others: one broken rule
+/// does not take the rest away. An error when the file itself cannot be read as TOML.
+pub fn parse(text: &str, source: &Path) -> Result<(Vec<Rule>, Vec<String>), String> {
     let file: RulesFile = toml::from_str(text).map_err(|error| error.to_string())?;
     let mut rules = Vec::new();
-    for raw in file.rule {
-        let pattern = compile(&raw.pattern).map_err(|error| format!("rule `{}`: pattern: {error}", raw.id))?;
-        let unless = match raw.unless.as_deref().map(compile) {
-            Some(Ok(unless)) => Some(unless),
-            Some(Err(error)) => return Err(format!("rule `{}`: unless: {error}", raw.id)),
-            None => None,
-        };
-        if raw.id.trim().is_empty() || raw.message.trim().is_empty() {
-            return Err("a rule needs an id and a message".into());
+    let mut problems = Vec::new();
+    for (index, raw) in file.rule.into_iter().enumerate() {
+        let name = raw.get("id").and_then(toml::Value::as_str).map_or_else(|| format!("rule number {}", index + 1), |id| format!("rule `{id}`"));
+        match raw.try_into::<RawRule>().map_err(|error| error.to_string()).and_then(|raw| rule_of(raw, source)) {
+            Ok(rule) => rules.push(rule),
+            Err(problem) => problems.push(format!("{name}: {}", problem.trim())),
         }
-        rules.push(Rule {
-            id: raw.id,
-            on: raw.on,
-            pattern,
-            unless,
-            max_words: raw.max_words,
-            message: raw.message,
-            triggers: raw.triggers,
-            ignores: raw.ignores,
-            source: source.to_path_buf(),
-        });
     }
-    Ok(rules)
+    Ok((rules, problems))
+}
+
+fn rule_of(raw: RawRule, source: &Path) -> Result<Rule, String> {
+    if raw.id.trim().is_empty() || raw.message.trim().is_empty() {
+        return Err("it needs an id and a message".into());
+    }
+    let pattern = compile(&raw.pattern).map_err(|error| format!("pattern: {error}"))?;
+    let unless = raw.unless.as_deref().map(compile).transpose().map_err(|error| format!("unless: {error}"))?;
+    Ok(Rule {
+        id: raw.id,
+        on: raw.on,
+        pattern,
+        unless,
+        max_words: raw.max_words,
+        message: raw.message,
+        triggers: raw.triggers,
+        ignores: raw.ignores,
+        source: source.to_path_buf(),
+    })
+}
+
+/// What the session reads with each message of the user while some of their rules do not run.
+pub fn problems_notice(problems: &[String]) -> String {
+    format!(
+        "Some rules of the user do not run. Tell them in one line, and fix them if they ask: `kindric rule check` says when they pass.\n{}",
+        problems.join("\n")
+    )
 }
 
 /// The files of rules for a session in `directory`, the first to write a new rule in first: those
@@ -179,7 +193,10 @@ pub fn load(files: &[PathBuf]) -> (Vec<Rule>, Vec<String>) {
     for file in files {
         match fs::read_to_string(file) {
             Ok(text) => match parse(&text, file) {
-                Ok(found) => rules.extend(found),
+                Ok((found, broken)) => {
+                    rules.extend(found);
+                    problems.extend(broken.into_iter().map(|problem| format!("{}: {problem}", file.display())));
+                },
                 Err(problem) => problems.push(format!("{}: {problem}", file.display())),
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {},
@@ -302,7 +319,7 @@ mod tests {
     }
 
     fn one(text: &str) -> Rule {
-        parse(text, Path::new("/m/regles-hooks.toml")).unwrap().remove(0)
+        parse(text, Path::new("/m/regles-hooks.toml")).unwrap().0.remove(0)
     }
 
     const NO_PUSH: &str = r#"
@@ -371,10 +388,13 @@ ignores = ["/m/decisions/2.md"]
     #[test]
     fn a_file_that_cannot_be_read_as_rules_says_why() {
         let source = Path::new("/m/regles-hooks.toml");
-        assert!(parse("[[rule]]\nid = \"a\"\non = \"shell\"\npattern = \"x\"\nmessage = \"m\"\n", source).is_err(), "unknown watch");
-        assert!(parse("[[rule]]\nid = \"a\"\non = \"write\"\npattern = \"(\"\nmessage = \"m\"\n", source).unwrap_err().contains("pattern"));
-        assert!(parse("[[rule]]\nid = \"a\"\non = \"write\"\npattern = \"x\"\nmessage = \"m\"\ntrigger = []\n", source).is_err(), "misspelt key");
-        assert!(parse("", source).unwrap().is_empty());
+        let broken = |text: &str| parse(text, source).unwrap().1.join("\n");
+        assert!(broken("[[rule]]\nid = \"a\"\non = \"shell\"\npattern = \"x\"\nmessage = \"m\"\n").contains("rule `a`"), "unknown watch");
+        assert!(broken("[[rule]]\nid = \"a\"\non = \"write\"\npattern = \"(\"\nmessage = \"m\"\n").contains("pattern"));
+        assert!(broken("[[rule]]\nid = \"a\"\non = \"write\"\npattern = \"x\"\nmessage = \"m\"\ntrigger = []\n").contains("trigger"), "misspelt key");
+        assert!(broken("[[rule]]\non = \"write\"\npattern = \"x\"\nmessage = \"m\"\n").contains("rule number 1"), "no id");
+        assert!(parse("[[rule]\n", source).is_err(), "not TOML");
+        assert!(parse("", source).unwrap().0.is_empty());
     }
 
     #[test]
@@ -424,5 +444,17 @@ ignores = ["/m/decisions/2.md"]
         }
         let notice = rule_request_notice(Path::new("/m/projets/app/regles-hooks.toml"));
         assert!(notice.contains("/m/projets/app/regles-hooks.toml") && notice.contains("kindric rule check"));
+    }
+
+    #[test]
+    fn a_broken_rule_leaves_the_others_and_is_named() {
+        let root = scratch("one-broken");
+        let file = root.join(FILE);
+        fs::write(&file, format!("{NO_PUSH}\n[[rule]]\nid = \"bad\"\non = \"command\"\npattern = '('\nmessage = \"m\"\n")).unwrap();
+        let (rules, problems) = load(&[file]);
+        assert_eq!(rules.iter().map(|rule| rule.id.as_str()).collect::<Vec<_>>(), ["no-push"]);
+        assert!(problems.len() == 1 && problems[0].contains("rule `bad`"), "{problems:?}");
+        assert!(problems_notice(&problems).contains("rule `bad`"));
+        fs::remove_dir_all(root).unwrap();
     }
 }
