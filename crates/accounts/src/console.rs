@@ -12,7 +12,8 @@ pub fn hide_console(command: &mut Command) -> &mut Command {
     command.creation_flags(CREATE_NO_WINDOW)
 }
 
+/// No console to hide elsewhere; the program does not get what the window set for its page.
 #[cfg(not(windows))]
 pub fn hide_console(command: &mut Command) -> &mut Command {
-    command
+    crate::page_env::keep_from(command)
 }
