@@ -5,6 +5,7 @@ mod claim;
 #[cfg(target_os = "linux")]
 mod clipboard;
 mod flows;
+mod heap;
 mod history;
 mod layout;
 mod messages;
@@ -669,8 +670,9 @@ fn memory_health(shared: State<'_, Shared>) -> Result<Health, String> {
     let home = std::env::home_dir().ok_or("cannot find the home folder, which the memory's notes cite as ~/")?;
     let root = atlas::default_root()?;
     let set_aside = kindric_core::memory_health::dismissed(&dismissed_file()?)?;
-    let (findings, aside): (Vec<_>, Vec<_>) =
-        kindric_core::memory_health::check(&root, &home, kindric_core::memory_health::today()).into_iter().partition(|finding| !set_aside.contains(&finding.key));
+    // The heaviest of what the atlas reads, and among the last.
+    let checked = heap::give_back_after(|| kindric_core::memory_health::check(&root, &home, kindric_core::memory_health::today()));
+    let (findings, aside): (Vec<_>, Vec<_>) = checked.into_iter().partition(|finding| !set_aside.contains(&finding.key));
     Ok(Health { findings, set_aside: aside.len(), root: root.to_string_lossy().into_owned() })
 }
 
@@ -1659,7 +1661,7 @@ fn set_stats_isolated(shared: State<'_, Shared>, account: String, shown: bool) -
 /// read of the transcripts takes seconds.
 #[tauri::command(async)]
 fn stats(shared: State<'_, Shared>) -> Result<serde_json::Value, String> {
-    read_statistics(&shared)
+    heap::give_back_after(|| read_statistics(&shared))
 }
 
 /// How long after the launch, then how often, the statistics are read without being asked: Claude
@@ -1670,7 +1672,7 @@ const STATISTICS_EVERY: Duration = Duration::from_secs(24 * 3600);
 fn keep_statistics(app: &AppHandle) {
     std::thread::sleep(FIRST_STATISTICS);
     loop {
-        if let Err(error) = read_statistics(&app.state::<Shared>()) {
+        if let Err(error) = heap::give_back_after(|| read_statistics(&app.state::<Shared>())) {
             eprintln!("kindric-desktop: {error}");
         }
         std::thread::sleep(STATISTICS_EVERY);
@@ -2844,6 +2846,7 @@ fn main() -> ExitCode {
     if let Some(action) = signal::parse(&args) {
         return signal::run(action);
     }
+    heap::limit();
     #[cfg(target_os = "linux")]
     // SAFETY: nothing has started a thread yet.
     unsafe {
