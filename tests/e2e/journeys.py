@@ -5700,5 +5700,85 @@ class WorkflowsPage(Journey):
         self.assertIn("stopped", row)
 
 
+# Keeps every terminal the page writes in from now on, and how many times: the page draws them on a
+# canvas, which gives no text to read.
+WATCH_TERMINALS = """window.written = new Map();
+  const write = Terminal.prototype.write;
+  Terminal.prototype.write = function (...given) {
+    window.written.set(this, (window.written.get(this) ?? 0) + 1);
+    return write.apply(this, given);
+  };"""
+# The lines of the terminal that holds the text given, and the writes it got.
+WATCHED = """for (const [terminal, writes] of window.written) {
+    const { active } = terminal.buffer;
+    const lines = [...Array(active.length).keys()].map((line) => active.getLine(line).translateToString(true));
+    if (lines.some((line) => line.includes(arguments[0]))) return [lines.filter((line) => line !== ''), writes];
+  }
+  return null;"""
+
+
+class HiddenTerminalsWait(Journey):
+    """A session under the control center goes on writing: the page takes its output about once a
+    second instead of ten times, and shows the last of it back on its tab. A shell that ends
+    there has its last words before its end."""
+
+    started = [("chatty-one", "a task work:0")]
+
+    def ticks(self) -> tuple[int, int]:
+        """The count the session shows, and the writes its terminal got."""
+        found = wait_until("the session's terminal", lambda: self.driver.script(WATCHED, " ticks "))
+        assert isinstance(found, list)
+        line = next(str(line) for line in found[0] if " ticks " in str(line))
+        return int(line.split("(")[1].split(" ")[0]), int(found[1])
+
+    def pace(self, seconds: float) -> tuple[float, float]:
+        """How much the count shown and the writes go up a second."""
+        start = time.monotonic()
+        ticks, writes = self.ticks()
+        time.sleep(seconds)
+        more_ticks, more_writes = self.ticks()
+        taken = time.monotonic() - start
+        return (more_ticks - ticks) / taken, (more_writes - writes) / taken
+
+    def overview(self) -> None:
+        self.driver.press(CONTROL, SHIFT, "0")
+        wait_until("the control center", lambda: not overview_hidden(self.driver))
+
+    def test_hidden_output_waits_then_shows(self) -> None:
+        driver = self.driver
+        driver.script(WATCH_TERMINALS)
+        open_from_bar(driver, "chatty-one")
+        seen_ticks, seen_writes = self.pace(3)
+        self.assertGreater(seen_writes, 5, "on screen, the output comes as it is written")
+
+        self.overview()
+        time.sleep(1.5)
+        hidden_ticks, hidden_writes = self.pace(5)
+        self.assertLess(hidden_writes, 1.5, "hidden, it comes about once a second")
+        self.assertGreater(hidden_ticks, seen_ticks / 2, "and it still comes")
+
+        before, _ = self.ticks()
+        time.sleep(0.5)
+        type(self).first_tab()
+        wait_until("the last output on screen", lambda: self.ticks()[0] >= before + 4, timeout=1)
+        self.assertGreater(self.pace(3)[1], 5, "live again")
+        driver.screenshot(os.path.join(OUT, "HiddenTerminalsWait-back.png"))
+
+        # The shell of the session hides it: the session waits again, the shell does not.
+        driver.press(CONTROL, "t")
+        shell = wait_until("the shell", lambda: driver.find(SHELL))
+        time.sleep(1.5)
+        self.assertLess(self.pace(4)[1], 1.5, "under its shell, the session is hidden")
+        driver.type_into(shell, "sleep 3; echo last-$((40 + 2)); exit" + ENTER)
+        self.overview()
+        wait_until("the end of the shell", lambda: driver.script(WATCHED, "[the shell ended]"), timeout=15)
+        lines = [str(line) for line in driver.script(WATCHED, "[the shell ended]")[0]]
+        self.assertIn("last-42", lines)
+        self.assertLess(lines.index("last-42"), lines.index("[the shell ended]"), "its last words come before its end")
+        time.sleep(1.5)
+        self.assertEqual([str(line) for line in driver.script(WATCHED, "[the shell ended]")[0]], lines, "and nothing after")
+        type(self).first_tab()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1443,6 +1443,31 @@ fn post_sessions(app: &AppHandle, view: &ListView) -> bool {
     true
 }
 
+/// The terminals of the page nobody sees: their output waits (`Outbox::hide`).
+#[tauri::command]
+fn hide_outputs(app: AppHandle, shared: State<'_, Shared>, outputs: Vec<u32>) {
+    if shared.outbox.hide(outputs) {
+        ring(&app);
+    }
+}
+
+/// Gives the page the output of the terminals nobody sees now and then, for as long as the app runs.
+fn deliver_hidden_output(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    loop {
+        shared.outbox.wait_for_hidden();
+        std::thread::sleep(outbox::HIDDEN_EVERY);
+        release_hidden_output(app);
+    }
+}
+
+/// Before the end of a terminal is told too: the page writes its last output first.
+fn release_hidden_output(app: &AppHandle) {
+    if app.state::<Shared>().outbox.release_hidden() {
+        ring(app);
+    }
+}
+
 /// Tells the page something waits in the outbox (`outbox::RING`).
 fn ring(app: &AppHandle) {
     for window in app.webview_windows().values() {
@@ -1469,6 +1494,7 @@ fn end_session(app: &AppHandle, pane: PaneId, generation: u64) {
         workspace.tabs.clone()
     };
     remember(&shared, &tabs);
+    release_hidden_output(app);
     let _ = app.emit("pane-ended", Ended { pane, generation });
     let _ = app.emit("tabs", &tabs);
 }
@@ -2666,6 +2692,7 @@ fn open_terminal(
 /// The shell of a session ended by itself.
 fn end_terminal(app: &AppHandle, session: SessionKey, generation: u64) {
     if app.state::<Shared>().terminals().ended(&session, generation) {
+        release_hidden_output(app);
         let _ = app.emit("terminal-ended", TerminalEnded { session, generation });
     }
 }
@@ -2917,6 +2944,7 @@ fn main() -> ExitCode {
         .invoke_handler(tauri::generate_handler![
             current_list,
             take_outbox,
+            hide_outputs,
             filter_sessions,
             search_history,
             new_session,
@@ -3084,6 +3112,8 @@ fn main() -> ExitCode {
             refresher::spawn(true, move |update| publish(&handle, update));
             let handle = app.handle().clone();
             std::thread::spawn(move || keep_statistics(&handle));
+            let handle = app.handle().clone();
+            std::thread::spawn(move || deliver_hidden_output(&handle));
             if let Some(watch) = ui_watch {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || follow_ui_file(&handle, watch));
