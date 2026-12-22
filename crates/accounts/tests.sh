@@ -108,11 +108,21 @@ perm_of() {
 	stat -c '%a' -- "$1"
 }
 
-# Types raw keys into the program, in a pseudo-terminal (no newline added).
+# Types raw keys into the program, in a pseudo-terminal (no newline added), once its menu shows:
+# an Escape typed before is not read as one. A menu that never ends fails instead of hanging.
 with_keys() {
-	local keys="$1"
+	local keys="$1" screen
 	shift
-	printf '%s' "$keys" | script -qec "$*" /dev/null
+	screen=$(mktemp -p "$SANDBOX")
+	{
+		for _ in {1..100}; do
+			grep -q 'Quit' "$screen" && break
+			sleep 0.05
+		done
+		sleep 0.1
+		printf '%s' "$keys"
+	} | timeout -k 1 20 script -qefc "$*" /dev/null | tee "$screen"
+	return "${PIPESTATUS[1]}"
 }
 
 # Menu screen as text: opens the menu and quits it.
@@ -441,7 +451,7 @@ test_menu_keys() {
 	check "menu ajout : compte créé" test -d "$(data_dir pro9)"
 	check "menu ajout : claude lancé sur le nouveau compte" grep -qF "CONFIG=$(data_dir pro9)" <<<"$out"
 	ca remove pro9 --delete-dir >/dev/null
-	out=$(PATH="$SANDBOX/claude-only:$SANDBOX/sys" with_keys $'pro1\r' "$SCRIPT" 2>&1)
+	out=$(with_keys $'pro1\r' "PATH='$SANDBOX/claude-only:$SANDBOX/sys' '$SCRIPT'" 2>&1)
 	check "menu sans gum ni jq : lance le compte choisi" grep -qF "CONFIG=$(data_dir pro1)" <<<"$out"
 }
 

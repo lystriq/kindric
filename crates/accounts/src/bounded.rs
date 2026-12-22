@@ -7,8 +7,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Between two looks at a program that has not ended.
-const LOOK: Duration = Duration::from_millis(10);
+/// Between two looks at a program that closed its output and has not ended yet.
+const LOOK: Duration = Duration::from_millis(1);
 
 /// What `command` wrote and how it ended, as `Command::output` gives it, without input. After
 /// `limit` it is ended, and that is an error of kind `TimedOut`.
@@ -18,7 +18,12 @@ pub fn output(command: &mut Command, limit: Duration) -> io::Result<Output> {
     // Read while it runs: a full pipe would stop it.
     let stdout = read_all(child.stdout.take());
     let stderr = read_all(child.stderr.take());
-    let ended = wait(&mut child, until).and_then(|status| Some(Output { status: status.ok()?, stdout: rest(&stdout, until)?, stderr: rest(&stderr, until)? }));
+    // The end of its output comes with its own end: waiting for it first loses no time.
+    let written = rest(&stdout, until).zip(rest(&stderr, until));
+    let ended = match written {
+        Some((stdout, stderr)) => wait(&mut child, until)?.map(|status| Output { status, stdout, stderr }),
+        None => None,
+    };
     ended.ok_or_else(|| {
         let _ = child.kill();
         let _ = child.wait();
@@ -27,14 +32,13 @@ pub fn output(command: &mut Command, limit: Duration) -> io::Result<Output> {
     })
 }
 
-fn wait(child: &mut Child, until: Instant) -> Option<io::Result<ExitStatus>> {
+fn wait(child: &mut Child, until: Instant) -> io::Result<Option<ExitStatus>> {
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(Ok(status)),
-            Err(error) => return Some(Err(error)),
-            Ok(None) if Instant::now() >= until => return None,
-            Ok(None) => thread::sleep(LOOK),
+        let status = child.try_wait()?;
+        if status.is_some() || Instant::now() >= until {
+            return Ok(status);
         }
+        thread::sleep(LOOK);
     }
 }
 
@@ -73,7 +77,7 @@ mod tests {
 
     #[test]
     fn a_program_that_does_not_end_is_ended() {
-        for script in ["exec sleep 30", "sleep 30 & exit 0"] {
+        for script in ["exec sleep 30", "sleep 30 & exit 0", "exec sleep 30 >&- 2>&-"] {
             let started = Instant::now();
             let error = output(&mut sh(script), Duration::from_millis(200)).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{script}");
