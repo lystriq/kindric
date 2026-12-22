@@ -324,6 +324,13 @@ class PaneView {
     return this.viewName === "terminal" ? this.views.get("terminal").terminal : null;
   }
 
+  // The outputs of its terminals that nobody sees: all of them while the pane is not on screen, else
+  // the session under a view, or the shell under another.
+  unseenOutputs(onScreen) {
+    const terminals = { session: this.current, terminal: this.views.get("terminal")?.current };
+    return Object.entries(terminals).flatMap(([name, current]) => (current && !(onScreen && name === this.viewName) ? [current.output] : []));
+  }
+
   focus() {
     if (this.viewName === "session") this.terminal.focus();
     // The files have a field and a tree: the one that has the keys keeps them.
@@ -656,7 +663,7 @@ export class Panes {
   }
 
   // Every tab stays in the page, hidden ones with `display: none`: their terminals keep
-  // receiving output.
+  // receiving output, once a second (outbox.rs).
   render(state) {
     const start = performance.now();
     this.state = state;
@@ -722,6 +729,7 @@ export class Panes {
       view.showImages(key === null ? [] : this.imagesOf(key));
       view.follow((name) => this.stampOf(key, name));
     }
+    this.outbox.setHidden(this.state.tabs.flatMap((tab) => leaves(tab.layout.root).flatMap((leaf) => this.view(leaf.id).unseenOutputs(this.onScreen(tab.id)))));
     const held = [...this.views.values()].flatMap((view) => view.held?.session ?? []);
     const shown = [...this.allLeaves().flatMap((leaf) => leaf.session ?? []), ...held];
     this.sessionViews.keepOnly((session) => this.sessionIdOf(session) !== null || shown.some((key) => sameSession(key, session)));

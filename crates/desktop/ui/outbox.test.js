@@ -45,10 +45,11 @@ test("a ring while taking takes once more after", async () => {
     () => {},
   );
   const first = outbox.collect();
-  await outbox.collect();
+  const second = outbox.collect();
   release(new ArrayBuffer(0));
+  await second;
+  assert.equal(takes, 2, "the second call resolves once what it asked for is taken");
   await first;
-  assert.equal(takes, 2);
 });
 
 test("a failed take is tried again", async () => {
@@ -78,4 +79,52 @@ test("a change of ui.json is handed on, as Rust writes it", async () => {
   const outbox = new Outbox(async () => taken, (sessions) => seen.push(sessions), 1000, () => seen.push("ui"));
   await outbox.collect();
   assert.deepEqual(seen, [[], "ui"]);
+});
+
+// `hide` calls answered by hand: `answers[n]()` ends the nth, `asked` what each was given.
+function heldHides() {
+  const asked = [];
+  const answers = [];
+  const hide = (numbers) => {
+    asked.push(numbers);
+    return new Promise((resolve, reject) => answers.push({ resolve, reject }));
+  };
+  return { asked, answers, hide };
+}
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test("Rust is told the hidden terminals once, one call at a time, the last list winning", async () => {
+  const { asked, answers, hide } = heldHides();
+  const outbox = new Outbox(async () => new ArrayBuffer(0), () => {}, 1, () => {}, hide);
+  const [one, two] = [outbox.open(() => {}), outbox.open(() => {})];
+  outbox.setHidden([]);
+  assert.deepEqual(asked, [[]], "told even with none: Rust may hold those of the page before");
+  outbox.setHidden([one, two]);
+  outbox.setHidden([two]);
+  assert.equal(asked.length, 1, "the first call is not answered yet");
+  answers[0].resolve();
+  await settled();
+  assert.deepEqual(asked, [[], [two]]);
+  answers[1].resolve();
+  await settled();
+  outbox.setHidden([two]);
+  assert.equal(asked.length, 2, "nothing new to tell");
+  outbox.close(one);
+  assert.equal(asked.length, 2, "it was not hidden");
+  outbox.close(two);
+  assert.deepEqual(asked[2], [], "a closed terminal leaves the hidden ones");
+});
+
+test("hidden terminals not told are told again", async () => {
+  const { asked, answers, hide } = heldHides();
+  const original = console.error;
+  console.error = () => {};
+  const outbox = new Outbox(async () => new ArrayBuffer(0), () => {}, 1, () => {}, hide);
+  const one = outbox.open(() => {});
+  outbox.setHidden([one]);
+  answers[0].reject(new Error("not now"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  console.error = original;
+  assert.deepEqual(asked, [[one], [one]]);
 });

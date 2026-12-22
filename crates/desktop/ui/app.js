@@ -1472,7 +1472,7 @@ const overview = new Overview(document.getElementById("overview"), {
 const followCode = followUiCode({ invoke, convertFileSrc, say: setStatus });
 
 // Terminal output and the list of sessions, kept by Rust until taken (outbox.rs).
-const outbox = new Outbox(() => invoke("take_outbox"), (view) => render(view), 1000, readUi);
+const outbox = new Outbox(() => invoke("take_outbox"), (view) => render(view), 1000, readUi, (outputs) => invoke("hide_outputs", { outputs }));
 const pulls = new Pulls({
   read: async (session, wanted) => {
     const directory = await sessionFolder(session, rowOf(session)?.directory ?? null);
@@ -1688,8 +1688,9 @@ try {
   setStatus(`theme ${currentTheme}: ${error}`);
 }
 await readUi(false);
-await listen("pane-ended", (event) => panes.ended(event.payload));
-await listen("terminal-ended", (event) => panes.terminalEnded(event.payload));
+// What a terminal wrote last comes before its end.
+await listen("pane-ended", (event) => outbox.collect().then(() => panes.ended(event.payload)));
+await listen("terminal-ended", (event) => outbox.collect().then(() => panes.terminalEnded(event.payload)));
 await listen("tabs", (event) => panes.render(event.payload));
 // Rust rings once until the outbox is taken from: what it rang for before this line is taken here.
 window.kindricOutbox = () => outbox.collect();

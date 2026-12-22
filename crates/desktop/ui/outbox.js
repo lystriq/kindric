@@ -35,17 +35,24 @@ export function letters(taken) {
 }
 
 // Hands each terminal its output, the list to `onSessions`, and a change of ui.json to `onUi`.
-// `take()` resolves to what waits.
+// `take()` resolves to what waits; `hide(numbers)` tells Rust which terminals nobody sees.
 export class Outbox {
-  constructor(take, onSessions, retryAfter = 1000, onUi = () => {}) {
+  constructor(take, onSessions, retryAfter = 1000, onUi = () => {}, hide = async () => {}) {
     this.take = take;
     this.onSessions = onSessions;
     this.onUi = onUi;
     this.retryAfter = retryAfter;
     this.terminals = new Map();
     this.next = 1;
-    this.taking = false;
+    // The take going on, or null.
+    this.taking = null;
     this.again = false;
+    this.hide = hide;
+    this.hidden = [];
+    // The hidden terminals Rust knows, as text; null until told once: it may hold those of the page
+    // before a reload.
+    this.told = null;
+    this.telling = false;
   }
 
   // Numbers a terminal whose output goes to `write(bytes)`: Rust is given that number.
@@ -58,16 +65,44 @@ export class Outbox {
 
   close(number) {
     this.terminals.delete(number);
+    if (this.hidden.includes(number)) this.setHidden(this.hidden);
   }
 
-  // Takes what waits. Called again meanwhile, it takes once more after. Rust rings only once until
-  // it is taken from, so a failed take is tried again.
-  async collect() {
-    if (this.taking) {
-      this.again = true;
-      return;
+  // The terminals nobody sees, in place of those given before: Rust keeps their output a while. One
+  // call at a time: of two at once, the older could come last and keep a terminal on screen waiting.
+  async setHidden(numbers) {
+    this.hidden = numbers.filter((number) => this.terminals.has(number));
+    if (this.telling) return;
+    this.telling = true;
+    try {
+      while (`${this.hidden}` !== this.told) {
+        const telling = this.hidden;
+        await this.hide(telling);
+        this.told = `${telling}`;
+      }
+    } catch (error) {
+      console.error("outbox", error);
+      setTimeout(() => this.setHidden(this.hidden), this.retryAfter);
+    } finally {
+      this.telling = false;
     }
-    this.taking = true;
+  }
+
+  // Takes what waits; resolves once it is handed on. Called again meanwhile, it takes once more
+  // after. Rust rings only once until it is taken from, so a failed take is tried again.
+  collect() {
+    if (this.taking !== null) this.again = true;
+    else {
+      this.taking = this.takeAll().finally(() => {
+        this.taking = null;
+        // Called between the last take and here.
+        return this.again ? this.collect() : undefined;
+      });
+    }
+    return this.taking;
+  }
+
+  async takeAll() {
     try {
       do {
         this.again = false;
@@ -76,8 +111,6 @@ export class Outbox {
     } catch (error) {
       console.error("outbox", error);
       setTimeout(() => this.collect(), this.retryAfter);
-    } finally {
-      this.taking = false;
     }
   }
 
