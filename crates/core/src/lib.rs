@@ -1,4 +1,4 @@
-pub use kindric_accounts::{console, page_env};
+pub use kindric_accounts::{console, files, page_env};
 
 pub mod account_limits;
 pub mod accounts;

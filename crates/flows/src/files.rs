@@ -2,8 +2,9 @@
 //! crash never leaves half a file, and read with errors that name the file.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -43,6 +44,11 @@ pub(crate) fn read_json<T: DeserializeOwned>(file: &Path, what: &str) -> io::Res
     })
 }
 
+/// Tells apart the temporary files of one process, which may write the same file twice at once.
+static WRITES: AtomicU64 = AtomicU64::new(0);
+
+/// The text reaches the disk before the rename: a machine that freezes right after leaves no
+/// empty file.
 pub(crate) fn write_json<T: Serialize>(file: &Path, value: &T) -> io::Result<()> {
     let dir = file
         .parent()
@@ -53,9 +59,18 @@ pub(crate) fn write_json<T: Serialize>(file: &Path, value: &T) -> io::Result<()>
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("file");
-    let temporary = dir.join(format!(".{name}.tmp"));
-    fs::write(&temporary, text).map_err(|error| failed("write", &temporary, error))?;
-    fs::rename(&temporary, file).map_err(|error| failed("write", file, error))
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    let temporary = dir.join(format!(".{name}.{}-{write}.tmp", std::process::id()));
+    let written = fs::File::create(&temporary)
+        .and_then(|mut opened| opened.write_all(text.as_bytes()).and_then(|()| opened.sync_all()))
+        .map_err(|error| failed("write", &temporary, error))
+        .and_then(|()| {
+            fs::rename(&temporary, file).map_err(|error| failed("write", file, error))
+        });
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
 }
 
 pub(crate) fn remove(file: &Path) -> io::Result<()> {

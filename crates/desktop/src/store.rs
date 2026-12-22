@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use kindric_core::files::write_atomic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -16,15 +17,12 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     }
 }
 
-/// Writes to a hidden temporary file first, then renames: a reader never sees half a file.
+/// Written in one go (`write_atomic`): a reader never sees half a file.
 pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let temporary = path.with_file_name(format!(".{name}.tmp"));
-    fs::write(&temporary, serde_json::to_vec_pretty(value).map_err(io::Error::other)?)?;
-    fs::rename(&temporary, path)
+    write_atomic(path, &serde_json::to_string_pretty(value).map_err(io::Error::other)?)
 }
 
 #[cfg(test)]
@@ -45,7 +43,7 @@ mod tests {
         let path = root.join("kindric/list.json");
         save(&path, &vec!["b".to_string(), "a".to_string()]).unwrap();
         assert_eq!(load::<Vec<String>>(&path).unwrap(), ["b", "a"]);
-        assert!(!path.with_file_name(".list.json.tmp").exists());
+        assert_eq!(fs::read_dir(root.join("kindric")).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 
