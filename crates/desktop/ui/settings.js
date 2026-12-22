@@ -21,7 +21,7 @@ const RENEW_DAYS = 7;
 // in its own list (decision 418).
 const PROVIDERS = {
   claude: null,
-  api: { url: null, model: "optional, e.g. claude-sonnet-4-5", key: true },
+  api: { url: null, model: "optional, e.g. claude-sonnet-5-6", key: true },
   openrouter: { url: "https://openrouter.ai/api", model: "e.g. qwen/qwen3-coder", key: true },
   ollama: { url: null, model: "e.g. qwen3.5:9b", key: false, installed: true },
   gateway: { url: "http://host:port", model: "as the gateway names it", key: true },

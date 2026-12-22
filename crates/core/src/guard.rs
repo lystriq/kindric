@@ -1,6 +1,6 @@
 //! `kindric guard-hook`: refuses, before it runs, what a rule of the user forbids and a program can
-//! tell: changing the environment (packages, tools, virtual environments), writing over a decision
-//! of the memory that already exists, git commands that write, a model server started outside its
+//! tell: changing the environment (packages, tools, virtual environments), writing over or removing
+//! a decision of the memory that already exists, git commands that write, a model server started outside its
 //! systemd unit. Claude Code runs it before each shell command and each file written; its refusal
 //! goes back to the session, which goes on with the rest. These checks are off until the user turns
 //! them on (see `is_on`). The rules the user asked for, in `regles-hooks.toml` (rules.rs), apply
@@ -176,6 +176,11 @@ impl Guard {
                     return Some(decision_refusal(&decision));
                 }
             }
+            for target in removed_files(name, args) {
+                if let Some(decision) = self.held_decision(&self.resolve(&target, cwd.as_deref())) {
+                    return Some(decision_refusal(&decision));
+                }
+            }
         }
         None
     }
@@ -206,6 +211,29 @@ impl Guard {
                 if *projects == "projets" && *decisions == "decisions"
         );
         is_decision.then_some(real)
+    }
+
+    /// `path` when removing it takes decisions of the memory away: one of them, some of a
+    /// `decisions` folder by a pattern (the shell has not read it yet), or a folder that holds them.
+    fn held_decision(&self, path: &Path) -> Option<PathBuf> {
+        if let Some(decision) = self.existing_decision(path) {
+            return Some(decision);
+        }
+        let pattern = path.file_name().is_some_and(|name| name.to_string_lossy().contains(['*', '?', '[', '{']));
+        let folder = if pattern { path.parent()? } else { path };
+        let memory = fs::canonicalize(self.memory.as_ref()?).ok()?;
+        let real = fs::canonicalize(folder).ok().filter(|real| real.is_dir())?;
+        if memory.starts_with(&real) {
+            return (!pattern).then_some(real);
+        }
+        let parts: Vec<_> = real.strip_prefix(&memory).ok()?.components().collect();
+        let holds = match parts.as_slice() {
+            [Component::Normal(projects)] => !pattern && *projects == "projets",
+            [Component::Normal(projects), Component::Normal(_)] => !pattern && *projects == "projets" && real.join("decisions").is_dir(),
+            [Component::Normal(projects), Component::Normal(_), Component::Normal(decisions)] => *projects == "projets" && *decisions == "decisions",
+            _ => false,
+        };
+        holds.then_some(real)
     }
 }
 
@@ -388,6 +416,16 @@ fn written_files(name: &str, args: &[String]) -> Vec<String> {
     found
 }
 
+/// The files and folders a command takes away from their place, by its program and arguments.
+fn removed_files(name: &str, args: &[String]) -> Vec<String> {
+    let positional: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-') && !arg.contains('>')).collect();
+    match name {
+        "rm" | "rmdir" | "unlink" | "shred" => positional.into_iter().cloned().collect(),
+        "mv" => positional.split_last().map(|(_, sources)| sources.iter().map(|source| (*source).clone()).collect()).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// What `kindric guard-hook` prints for `input`, in Claude Code's form: a refusal before a tool,
 /// what the session reads with a message of the user, what sends back a reply, or nothing.
 pub fn hook_answer(guard: &Guard, input: &str) -> Option<String> {
@@ -469,6 +507,38 @@ mod tests {
 
     fn refused(guard: &Guard, command: &str) -> bool {
         guard.refusal(&bash(command)).is_some()
+    }
+
+    #[test]
+    fn a_decision_is_not_removed_nor_moved_away() {
+        let root = scratch("removed");
+        let zone = root.join("projets").join("app");
+        fs::create_dir_all(zone.join("decisions")).unwrap();
+        fs::create_dir_all(zone.join("status")).unwrap();
+        fs::write(zone.join("decisions").join("2026-12-22-1.md"), "kept").unwrap();
+        fs::write(zone.join("status").join("app.md"), "old").unwrap();
+        let guard = Guard { memory: Some(root.clone()), ..guard(false) };
+        let ask = |command: &str| {
+            let mut input = bash(command);
+            input["cwd"] = json!(zone.to_string_lossy());
+            guard.refusal(&input).is_some()
+        };
+        for command in [
+            "rm decisions/2026-12-22-1.md",
+            "rm -f decisions/*.md",
+            "rm -rf decisions",
+            "rm -rf ../app",
+            "rm -rf ../../projets",
+            "cd decisions && rm 2026-12-22-1.md",
+            "mv decisions/2026-12-22-1.md /tmp/x",
+            "unlink decisions/2026-12-22-1.md",
+        ] {
+            assert!(ask(command), "{command}");
+        }
+        for command in ["rm status/app.md", "rm status/*.md", "rm *.md", "rm decisions/absent.md", "mv status/app.md status/old.md", "ls decisions"] {
+            assert!(!ask(command), "{command}");
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     const PROPOSED_RULES: &str = r#"
