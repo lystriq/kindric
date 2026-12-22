@@ -1814,8 +1814,14 @@ fn resize_pane(shared: State<'_, Shared>, pane: PaneId, columns: u16, rows: u16)
     attached.resize(columns, rows).map_err(|error| error.to_string())
 }
 
-/// Larger image files are not shown.
-const LARGEST_IMAGE: u64 = 32 * 1024 * 1024;
+/// The bytes of the image at `path`, called `name` in the errors.
+fn read_image(path: &Path, name: &str) -> Result<Response, String> {
+    let size = std::fs::metadata(path).map_err(|error| format!("cannot read {name}: {error}"))?.len();
+    if size > images::LARGEST_IMAGE {
+        return Err(format!("{name}: {} MiB, too large to show (32 MiB at most)", size / (1024 * 1024)));
+    }
+    std::fs::read(path).map(Response::new).map_err(|error| format!("cannot read {name}: {error}"))
+}
 
 /// The bytes of an image a session proposed; the page can read no other file.
 #[tauri::command(async)]
@@ -1825,11 +1831,7 @@ fn image_bytes(shared: State<'_, Shared>, path: String) -> Result<Response, Stri
     if !proposed {
         return Err(format!("{path}: no session proposes this image now"));
     }
-    let size = std::fs::metadata(&path).map_err(|error| format!("cannot read {path}: {error}"))?.len();
-    if size > LARGEST_IMAGE {
-        return Err(format!("{path}: {} MiB, too large to show (32 MiB at most)", size / (1024 * 1024)));
-    }
-    std::fs::read(&path).map(Response::new).map_err(|error| format!("cannot read {path}: {error}"))
+    read_image(Path::new(&path), &path)
 }
 
 /// The user's artifacts of `project` (a tab's folder; None for "other"), those of the closed group
@@ -2039,11 +2041,7 @@ fn add_artifacts(window: tauri::WebviewWindow, project: Option<String>, closed: 
 #[tauri::command(async)]
 fn artifact_bytes(project: Option<String>, closed: Option<String>, group: Option<String>, name: String) -> Result<Response, String> {
     let path = artifacts::file_path(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, group.as_deref(), &name)?;
-    let size = std::fs::metadata(&path).map_err(|error| format!("cannot read {name}: {error}"))?.len();
-    if size > LARGEST_IMAGE {
-        return Err(format!("{name}: {} MiB, too large to show (32 MiB at most)", size / (1024 * 1024)));
-    }
-    std::fs::read(&path).map(Response::new).map_err(|error| format!("cannot read {name}: {error}"))
+    read_image(&path, &name)
 }
 
 /// A kept text, for the viewer.
@@ -2359,6 +2357,13 @@ async fn answer_request(shared: State<'_, Shared>, session_id: String, id: Strin
         return tauri::async_runtime::spawn_blocking(move || codex_approval::answer(&id, allow)).await.map_err(|error| error.to_string())?;
     }
     overview::answer(&overview_root()?, &session_id, &id, &answer).map_err(|error| error.to_string())
+}
+
+/// The bytes of an image of a `kindric ask`, its question's or a choice's.
+#[tauri::command(async)]
+fn request_image(session_id: String, id: String, name: String) -> Result<Response, String> {
+    let path = overview::image_path(&overview_root()?, &session_id, &id, &name).map_err(|error| error.to_string())?;
+    read_image(&path, &name)
 }
 
 /// What the page types into the pane that shows the session for `text`, the user's answer to
@@ -2995,6 +3000,7 @@ fn main() -> ExitCode {
             clipboard::clipboard_text,
             resize_pane,
             image_bytes,
+            request_image,
             memory_atlas,
             memory_health,
             memory_dismiss,

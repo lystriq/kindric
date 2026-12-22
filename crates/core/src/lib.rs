@@ -8,6 +8,7 @@ pub mod artifacts;
 pub mod asking;
 pub mod atlas;
 pub mod attach;
+pub mod ask_options;
 pub mod away;
 mod background;
 pub mod catalog_search;

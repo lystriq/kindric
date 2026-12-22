@@ -8,6 +8,9 @@
 //! session, or killed): a request left untouched for `GONE_SECONDS` has nobody waiting, and goes
 //! (decision 356, case of 2026-11-18). A `kindric ask` has no hook: it goes once unanswered for
 //! `ASK_LIFETIME_SECONDS`, or with every other request of its session when the user hides it.
+//!
+//! The images of a `kindric ask` are copied next to it, as `<request id>.<number>.<extension>`: the
+//! session made them in a folder that may be erased before the user looks. They go with it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,9 +21,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kindric_accounts::files::{create_private_dir, write_atomic};
 use serde::{Deserialize, Serialize};
 
+use crate::ask_options::{self, Options};
 use crate::away;
 use crate::changes::unix_seconds;
-use crate::images::{is_prompt, tail, transcript_of};
+use crate::images::{LARGEST_IMAGE, is_image_name, is_prompt, tail, transcript_of};
 use crate::mailbox::{data_dir, is_valid_session_id};
 
 const REQUEST: &str = "json";
@@ -48,7 +52,31 @@ pub enum Body {
         context: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_reply: bool,
+        /// The answers offered as buttons, the recommended one first; the user may type another.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        choices: Vec<Choice>,
+        /// The image of the question itself: a file name next to the request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
     },
+}
+
+impl Body {
+    /// A question the user answers in their own words.
+    pub fn ask(question: impl Into<String>, context: impl Into<String>, from_reply: bool) -> Self {
+        Self::Ask { question: question.into(), context: context.into(), from_reply, choices: Vec::new(), image: None }
+    }
+}
+
+/// An answer a `kindric ask` offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// A file name next to the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,7 +291,55 @@ pub fn pending_after_typed_answers(
     waiting
 }
 
-/// Removes the request and its answer, then the folder of the session once empty. Nothing to
+/// Whether `name` is an image of the request `id`, and nothing else: not a path.
+fn is_image_of(id: &str, name: &str) -> bool {
+    let number = name.strip_prefix(id).and_then(|rest| rest.strip_prefix('.')).and_then(|rest| rest.split_once('.'));
+    number.is_some_and(|(number, extension)| {
+        !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) && extension.chars().all(|c| c.is_ascii_alphanumeric())
+    }) && is_image_name(name)
+}
+
+/// Where the image `name` of the request `id` of `session` is.
+pub fn image_path(root: &Path, session: &str, id: &str, name: &str) -> io::Result<PathBuf> {
+    if !is_valid_request_id(id) || !is_image_of(id, name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name:?} is not an image of the request {id:?}")));
+    }
+    Ok(session_dir(root, session)?.join(name))
+}
+
+/// Copies `source`, an image the session made, next to the request `id`, as its image `number`.
+/// Gives its new name.
+fn keep_image(root: &Path, session: &str, id: &str, number: usize, source: &Path) -> Result<String, String> {
+    let shown = source.display();
+    let extension = source.extension().and_then(|extension| extension.to_str()).unwrap_or_default().to_lowercase();
+    let name = format!("{id}.{number}.{extension}");
+    if !is_image_name(&name) {
+        return Err(format!("{shown}: only png, jpg, gif and webp images are shown"));
+    }
+    let size = fs::metadata(source).map_err(|error| format!("cannot read {shown}: {error}"))?.len();
+    if size > LARGEST_IMAGE {
+        return Err(format!("{shown}: {} MiB, too large to show (32 MiB at most)", size / (1024 * 1024)));
+    }
+    let bytes = fs::read(source).map_err(|error| format!("cannot read {shown}: {error}"))?;
+    let kept = || -> io::Result<()> {
+        create_private_dir(root)?;
+        create_private_dir(&session_dir(root, session)?)?;
+        fs::write(image_path(root, session, id, &name)?, bytes)
+    };
+    kept().map_err(|error| format!("cannot copy {shown} in {}: {error}", root.display()))?;
+    Ok(name)
+}
+
+/// The images of the request `id` in the folder of its session. None is no error.
+fn remove_images(folder: &Path, id: &str) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(|name| is_image_of(id, name)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Removes the request, its answer and its images, then the folder of the session once empty. Nothing to
 /// remove is no error.
 pub fn settle(root: &Path, session: &str, id: &str) -> io::Result<()> {
     for extension in [REQUEST, ANSWER] {
@@ -272,6 +348,7 @@ pub fn settle(root: &Path, session: &str, id: &str) -> io::Result<()> {
             _ => {},
         }
     }
+    remove_images(&session_dir(root, session)?, id);
     // Fails while another request of the session waits: that one keeps the folder.
     let _ = fs::remove_dir(session_dir(root, session)?);
     Ok(())
@@ -294,7 +371,10 @@ command `kindric ask \"<question>\" \"<context>\"` to AskUserQuestion: it does n
 single question that stands alone, and the context in 2 or 3 sentences for someone who has not seen \
 this session: what you are doing, what you found, why you need them. Their answer comes later as a \
 message from them. A question you write in a reply instead goes at its end, with those sentences just \
-before it: the overview shows the last lines of the reply.";
+before it: the overview shows the last lines of the reply. When you know the possible answers, offer 2 \
+to 4 of them as buttons, the one you recommend first: after the context, `--choice \"<label>\" --why \
+\"<short reason>\"` for each. When seeing helps to choose (two mockups, two renders), add `--image \
+<file>` after a choice, or before the first one for an image of the question itself.";
 
 /// What `kindric ask` tells the session once the question is sent.
 pub const SENT: &str = "Question sent to the user through kindric's overview. Their answer will come \
@@ -302,11 +382,13 @@ later as a message from them. Until then, do only the work that does not depend 
 left, end your turn now. Do not guess the answer.";
 
 const HOW: &str = "usage: kindric ask \"<question>\" \"<context: what you are doing, what you found, \
-why you need the user>\"";
+why you need the user>\" [--image <file>] [--choice \"<label>\" [--why \"<reason>\"] [--image <file>]]…";
 
 /// `kindric ask`, run by the session `session` (from `CLAUDE_CODE_SESSION_ID`) in `cwd`: puts its
-/// question in the overview. Refused without a question and its context, and while the user is
-/// away from the session: it then decides alone, as it was told.
+/// question in the overview, with the answers and the images of `options`. Refused without a
+/// question and its context, and while the user is away from the session: it then decides alone, as
+/// it was told.
+#[expect(clippy::too_many_arguments, reason = "what a command line and its environment give")]
 pub fn ask_from_session(
     root: &Path,
     away_root: &Path,
@@ -314,6 +396,7 @@ pub fn ask_from_session(
     cwd: &Path,
     question: &str,
     context: &str,
+    options: &Options,
     now_millis: u128,
 ) -> Result<Request, String> {
     let session = session.filter(|id| !id.is_empty()).ok_or_else(|| {
@@ -328,15 +411,36 @@ pub fn ask_from_session(
 where the project keeps its decisions, and go on"
             .to_string());
     }
-    let request = Request {
-        id: new_id(now_millis, std::process::id()),
-        session_id: session.to_string(),
-        cwd: cwd.display().to_string(),
-        asked_at: i64::try_from(now_millis / 1000).unwrap_or(i64::MAX),
-        body: Body::Ask { question: question.to_string(), context: context.to_string(), from_reply: false },
+    let id = new_id(now_millis, std::process::id());
+    let asked = with_images(root, session, &id, cwd, options).and_then(|(image, choices)| {
+        let request = Request {
+            id: id.clone(),
+            session_id: session.to_string(),
+            cwd: cwd.display().to_string(),
+            asked_at: i64::try_from(now_millis / 1000).unwrap_or(i64::MAX),
+            body: Body::Ask { question: question.to_string(), context: context.to_string(), from_reply: false, choices, image },
+        };
+        ask(root, &request).map_err(|error| format!("cannot write the question in {}: {error}", root.display()))?;
+        Ok(request)
+    });
+    if asked.is_err() {
+        // The images copied before the one that failed.
+        let _ = settle(root, session, &id);
+    }
+    asked
+}
+
+/// The image of the question and the choices of `options`, their images copied next to the request
+/// `id`. A relative path starts from `cwd`.
+fn with_images(root: &Path, session: &str, id: &str, cwd: &Path, options: &Options) -> Result<(Option<String>, Vec<Choice>), String> {
+    let keep = |number: usize, image: &Option<PathBuf>| {
+        image.as_ref().map(|image| keep_image(root, session, id, number, &cwd.join(image))).transpose()
     };
-    ask(root, &request).map_err(|error| format!("cannot write the question in {}: {error}", root.display()))?;
-    Ok(request)
+    let image = keep(0, &options.image)?;
+    let choices = options.choices.iter().zip(1..).map(|(offered, number)| {
+        Ok(Choice { label: offered.label.clone(), why: offered.why.clone(), image: keep(number, &offered.image)? })
+    });
+    Ok((image, choices.collect::<Result<_, String>>()?))
 }
 
 /// What is typed into the session for the user's answer to its `kindric ask`: the question
@@ -368,15 +472,16 @@ fn session_of_caller(ids: impl IntoIterator<Item = Option<String>>) -> Option<St
     ids.into_iter().flatten().find(|id| !id.is_empty())
 }
 
-/// `kindric ask <question> <context>` from the environment Claude Code, Codex or OpenCode gives a
+/// `kindric ask <question> <context> <options>` from the environment Claude Code, Codex or OpenCode gives a
 /// shell command.
-pub fn run_ask(question: &str, context: &str) -> Result<(), String> {
+pub fn run_ask(question: &str, context: &str, options: &[&str]) -> Result<(), String> {
+    let options = ask_options::parse(options).map_err(|error| format!("{error}. {HOW}"))?;
     let root = default_root().map_err(|error| format!("cannot find kindric's data: {error}"))?;
     let away_root = away::default_root().map_err(|error| format!("cannot find kindric's data: {error}"))?;
     let cwd = std::env::current_dir().map_err(|error| format!("cannot read the current folder: {error}"))?;
     let session = session_of_caller(SESSION_VARIABLES.map(|name| std::env::var(name).ok()));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    ask_from_session(&root, &away_root, session.as_deref(), &cwd, question, context, now.as_millis())?;
+    ask_from_session(&root, &away_root, session.as_deref(), &cwd, question, context, &options, now.as_millis())?;
     println!("{SENT}");
     Ok(())
 }
@@ -418,7 +523,7 @@ mod tests {
     #[test]
     fn a_question_is_answered_by_a_message_typed_after_it() {
         // 2026-11-17T21:46:40Z.
-        let asked = request("aaaa-1111", "1794952000000-7", 1_794_952_000, Body::Ask { question: "keep them?".into(), context: "c".into(), from_reply: false });
+        let asked = request("aaaa-1111", "1794952000000-7", 1_794_952_000, Body::ask("keep them?", "c", false));
         let before = [
             entry("user", "2026-11-17T21:40:00.000Z", serde_json::json!("look at the titles")),
             entry("assistant", "2026-11-17T21:46:39.000Z", serde_json::json!([{ "type": "text", "text": "I ask" }])),
@@ -439,7 +544,7 @@ mod tests {
     fn a_question_answered_in_the_session_leaves_and_the_others_wait() {
         let root = temp_root("answered-in-session");
         let account = temp_root("answered-in-session-account");
-        let ask_body = || Body::Ask { question: "keep them?".into(), context: "c".into(), from_reply: false };
+        let ask_body = || Body::ask("keep them?", "c", false);
         // Asked long before the transcripts below are written (now), at 2026-11-17T21:46:40Z.
         let answered = request("aaaa-1111", "1794952000000-7", 1_794_952_000, ask_body());
         let unanswered = request("bbbb-2222", "1794952000000-8", 1_794_952_000, ask_body());
@@ -468,8 +573,8 @@ mod tests {
     fn a_question_from_a_reply_goes_once_its_session_went_on_or_is_gone() {
         let root = temp_root("from-reply");
         let account = temp_root("from-reply-account");
-        let from_reply = || Body::Ask { question: "Je fusionne ?".into(), context: "c".into(), from_reply: true };
-        let own = || Body::Ask { question: "keep them?".into(), context: "c".into(), from_reply: false };
+        let from_reply = || Body::ask("Je fusionne ?", "c", true);
+        let own = || Body::ask("keep them?", "c", false);
         // Asked at 2026-11-17T21:46:40Z, long before the transcripts below are written (now).
         let shell = request("aaaa-1111", "1794952000000-1", 1_794_952_000, from_reply());
         let woken = request("bbbb-2222", "1794952000000-2", 1_794_952_000, from_reply());
@@ -506,7 +611,7 @@ mod tests {
     #[test]
     fn requests_are_listed_oldest_first_across_sessions() {
         let root = temp_root("list");
-        let ask_body = Body::Ask { question: "UTC or local time?".into(), context: "Scores store UTC only.".into(), from_reply: false };
+        let ask_body = Body::ask("UTC or local time?", "Scores store UTC only.", false);
         ask(&root, &request("aaaa-1111", "200-7", 200, ask_body.clone())).unwrap();
         ask(&root, &request("bbbb-2222", "100-8", 100, permission())).unwrap();
         let listed = pending(&root);
@@ -566,24 +671,76 @@ mod tests {
     fn a_session_asks_with_its_context() {
         let (root, away_root) = (temp_root("ask"), temp_root("ask-away"));
         let cwd = Path::new("/home/u/arcade");
-        let asked = ask_from_session(&root, &away_root, Some("aaaa-1111"), cwd, " UTC or local? ", "Scores store UTC.", 5_000).unwrap();
-        assert_eq!(asked.body, Body::Ask { question: "UTC or local?".into(), context: "Scores store UTC.".into(), from_reply: false });
+        let asked = ask_from_session(&root, &away_root, Some("aaaa-1111"), cwd, " UTC or local? ", "Scores store UTC.", &Options::default(), 5_000).unwrap();
+        assert_eq!(asked.body, Body::ask("UTC or local?", "Scores store UTC.", false));
         assert_eq!((asked.asked_at, asked.cwd.as_str()), (5, "/home/u/arcade"));
         assert_eq!(pending(&root), [asked]);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
+    fn the_images_of_a_question_are_copied_and_leave_with_it() {
+        let (root, away_root, made) = (temp_root("images"), temp_root("images-away"), temp_root("images-made"));
+        fs::create_dir_all(&made).unwrap();
+        fs::write(made.join("left.PNG"), b"left").unwrap();
+        fs::write(made.join("top.webp"), b"top").unwrap();
+        let options = |second: &str| ask_options::parse(&["--choice", "Left", "--why", "Room.", "--image", "left.PNG", "--choice", "Top", "--image", second]).unwrap();
+        let send = |second: &str, at: u128| ask_from_session(&root, &away_root, Some("aaaa-1111"), &made, "Where?", "A menu.", &options(second), at);
+
+        let asked = send("top.webp", 5_000).unwrap();
+        let Body::Ask { choices, image, .. } = &asked.body else { panic!("{asked:?}") };
+        assert_eq!((image, choices[0].why.as_deref(), &choices[1].why), (&None, Some("Room."), &None));
+        assert_eq!(pending(&root), std::slice::from_ref(&asked), "read back as written");
+        fs::remove_dir_all(&made).unwrap();
+        let bytes = |choice: &Choice| fs::read(image_path(&root, "aaaa-1111", &asked.id, choice.image.as_deref().unwrap()).unwrap()).unwrap();
+        assert_eq!((bytes(&choices[0]), bytes(&choices[1])), (b"left".to_vec(), b"top".to_vec()), "still there once the session's folder is erased");
+        assert_eq!(typed_answer(&root, "aaaa-1111", &asked.id, "Left").unwrap(), "Answer to your question \"Where?\": Left");
+
+        ask(&root, &request("aaaa-1111", "9-9", 9, permission())).unwrap();
+        fs::write(root.join("aaaa-1111").join("9-9.1.png"), b"other").unwrap();
+        settle(&root, "aaaa-1111", &asked.id).unwrap();
+        assert_eq!(fs::read_dir(root.join("aaaa-1111")).unwrap().count(), 2, "those of the other request stay");
+        settle(&root, "aaaa-1111", "9-9").unwrap();
+        assert!(!root.join("aaaa-1111").exists());
+
+        fs::create_dir_all(&made).unwrap();
+        fs::write(made.join("left.PNG"), b"left").unwrap();
+        fs::write(made.join("plan.pdf"), b"pdf").unwrap();
+        assert!(send("gone.png", 6_000).unwrap_err().contains("gone.png"));
+        assert!(send("plan.pdf", 7_000).unwrap_err().contains("only png, jpg, gif and webp"));
+        assert!(!root.join("aaaa-1111").exists(), "nothing left of a question refused");
+        fs::remove_dir_all(made).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_page_reads_only_the_images_of_a_request() {
+        let root = Path::new("/data/overview");
+        assert_eq!(image_path(root, "aaaa-1111", "1-2", "1-2.0.png").unwrap(), root.join("aaaa-1111").join("1-2.0.png"));
+        for (session, id, name) in [
+            ("aaaa-1111", "1-2", "1-3.0.png"),
+            ("aaaa-1111", "1-2", "1-2.json"),
+            ("aaaa-1111", "1-2", "1-2.0.json"),
+            ("aaaa-1111", "1-2", "1-2.0./../../x.png"),
+            ("aaaa-1111", "1-2", "../1-2.0.png"),
+            ("aaaa-1111", "../1", "../1.0.png"),
+            ("../aaaa", "1-2", "1-2.0.png"),
+        ] {
+            assert!(image_path(root, session, id, name).is_err(), "{session} {id} {name}");
+        }
+    }
+
+    #[test]
     fn a_question_without_context_or_session_is_refused() {
         let (root, away_root) = (temp_root("refused"), temp_root("refused-away"));
         let cwd = Path::new("/w");
-        let no_context = ask_from_session(&root, &away_root, Some("aaaa-1111"), cwd, "UTC?", "  ", 1).unwrap_err();
+        let no_context = ask_from_session(&root, &away_root, Some("aaaa-1111"), cwd, "UTC?", "  ", &Options::default(), 1).unwrap_err();
         assert!(no_context.contains("context are both needed") && no_context.contains("usage: kindric ask"), "{no_context}");
-        assert!(ask_from_session(&root, &away_root, Some("aaaa-1111"), cwd, "", "c", 1).is_err());
-        let outside = ask_from_session(&root, &away_root, None, cwd, "q", "c", 1).unwrap_err();
+        assert!(ask_from_session(&root, &away_root, Some("aaaa-1111"), cwd, "", "c", &Options::default(), 1).is_err());
+        let outside = ask_from_session(&root, &away_root, None, cwd, "q", "c", &Options::default(), 1).unwrap_err();
         assert!(outside.contains("CLAUDE_CODE_SESSION_ID"), "{outside}");
         away::set(&away_root, "aaaa-1111", away::now() + 3600).unwrap();
-        let away = ask_from_session(&root, &away_root, Some("aaaa-1111"), cwd, "q", "c", 1).unwrap_err();
+        let away = ask_from_session(&root, &away_root, Some("aaaa-1111"), cwd, "q", "c", &Options::default(), 1).unwrap_err();
         assert!(away.contains("make the choice yourself"), "{away}");
         assert!(pending(&root).is_empty());
         let _ = fs::remove_dir_all(root);
@@ -593,8 +750,8 @@ mod tests {
     #[test]
     fn a_typed_answer_says_which_question_it_answers() {
         let root = temp_root("typed");
-        let first = Body::Ask { question: "UTC or local time?".into(), context: "Scores store UTC only.".into(), from_reply: false };
-        let second = Body::Ask { question: "Keep the old board?".into(), context: "Reset on Monday.".into(), from_reply: false };
+        let first = Body::ask("UTC or local time?", "Scores store UTC only.", false);
+        let second = Body::ask("Keep the old board?", "Reset on Monday.", false);
         ask(&root, &request("aaaa-1111", "100-7", 100, first)).unwrap();
         ask(&root, &request("aaaa-1111", "101-7", 101, second)).unwrap();
         ask(&root, &request("aaaa-1111", "102-7", 102, permission())).unwrap();
@@ -613,6 +770,7 @@ mod tests {
         assert!(SENT.contains("end your turn now") && SENT.contains("Do not guess"));
         assert!(START.contains(r#"kindric ask "<question>" "<context>""#) && START.contains("AskUserQuestion"));
         assert!(START.contains("in 2 or 3 sentences") && START.contains("the last lines of the reply"), "{START}");
+        assert!(START.contains(r#"`--choice "<label>" --why "<short reason>"`"#) && START.contains("`--image <file>`"), "{START}");
     }
 
     #[test]
@@ -621,10 +779,11 @@ mod tests {
         let json = serde_json::to_string(&choices).unwrap();
         assert_eq!(json, r#"{"kind":"choices","answers":{"Red or blue?":"Blue"}}"#);
         assert_eq!(serde_json::to_string(&Answer::Allow).unwrap(), r#"{"kind":"allow"}"#);
-        let asked = request("aaaa-1111", "1-2", 3, Body::Ask { question: "q".into(), context: "c".into(), from_reply: false });
+        let asked = request("aaaa-1111", "1-2", 3, Body::ask("q", "c", false));
         let json = serde_json::to_string(&asked).unwrap();
         assert!(json.contains(r#""kind":"ask""#), "{json}");
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), asked);
+        assert!(!json.contains("choices") && !json.contains("image"), "a plain question is written as before: {json}");
     }
 
     fn touched_at(root: &Path, request: &Request, when: SystemTime) {
@@ -666,10 +825,10 @@ mod tests {
         let root = temp_root("expired");
         let now = SystemTime::now();
         let asked_ago = |seconds: i64| unix(now) - seconds;
-        let ask_body = || Body::Ask { question: "q".into(), context: "c".into(), from_reply: false };
+        let ask_body = || Body::ask("q", "c", false);
         let young = request("aaaa-1111", "1-1", asked_ago(ASK_LIFETIME_SECONDS - 1), ask_body());
         let old = request("aaaa-1111", "1-2", asked_ago(ASK_LIFETIME_SECONDS), ask_body());
-        let from_reply = request("bbbb-2222", "1-3", asked_ago(ASK_LIFETIME_SECONDS + 60), Body::Ask { question: "q".into(), context: "c".into(), from_reply: true });
+        let from_reply = request("bbbb-2222", "1-3", asked_ago(ASK_LIFETIME_SECONDS + 60), Body::ask("q", "c", true));
         let hooked = request("bbbb-2222", "1-4", asked_ago(2 * ASK_LIFETIME_SECONDS), permission());
         for each in [&young, &old, &from_reply, &hooked] {
             ask(&root, each).unwrap();
@@ -684,7 +843,7 @@ mod tests {
     #[test]
     fn hiding_a_session_settles_its_requests_only() {
         let root = temp_root("hidden");
-        let ask_body = || Body::Ask { question: "q".into(), context: "c".into(), from_reply: false };
+        let ask_body = || Body::ask("q", "c", false);
         ask(&root, &request("aaaa-1111", "1-1", 1, ask_body())).unwrap();
         ask(&root, &request("aaaa-1111", "1-2", 2, permission())).unwrap();
         answer(&root, "aaaa-1111", "1-2", &Answer::Allow).unwrap();

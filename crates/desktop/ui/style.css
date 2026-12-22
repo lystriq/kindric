@@ -6314,6 +6314,87 @@ span.groups-blocked {
   color: var(--faint-text);
 }
 
+/* Answers one click sends (decision 876): a button each, its reason under it, its image above. */
+.offers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 6px 0 2px;
+}
+
+.offers.pictured {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 16px;
+}
+
+.offer {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  max-width: 240px;
+}
+
+.pictured .offer {
+  max-width: none;
+}
+
+.request button.offer-pick {
+  justify-self: start;
+  padding: 10px 18px;
+  font-weight: 700;
+  text-align: left;
+  white-space: normal;
+  color: var(--text-strong);
+}
+
+.request button.offer-pick.first {
+  border-color: var(--active);
+  background: var(--active);
+  color: var(--on-active);
+}
+
+.request button.offer-pick.on {
+  outline: 2px solid var(--waiting);
+  outline-offset: 2px;
+}
+
+.offer-why {
+  margin: 0;
+  color: var(--faint-text);
+}
+
+.request button.offer-image {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border-color: var(--line);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.offer-image img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: contain;
+}
+
+#request-image {
+  width: auto;
+  max-width: 96vw;
+  max-height: 96vh;
+  padding: 0;
+  overflow: hidden;
+  cursor: zoom-out;
+}
+
+#request-image img {
+  display: block;
+  max-width: 96vw;
+  max-height: 96vh;
+}
+
 /* Rows as lines (decision 750): a rule between them instead of a box, what says nothing kept out
    of sight (its column stays, so the others stay aligned). */
 .control-row {

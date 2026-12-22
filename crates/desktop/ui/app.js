@@ -41,6 +41,7 @@ import { statusOf } from "./status.js";
 import { copies, copy, imageKey, paste, plainKeys, systemClipboard } from "./clipboard.js";
 import { AdditionWindow } from "./addition-window.js";
 import { PageEditWindow } from "./page-edit-window.js";
+import { RequestImages } from "./request-images.js";
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -373,6 +374,15 @@ function typeAnswer(row, request, text) {
     if (!view.say(words)) throw new Error("the pane of this session has ended: open it again");
     await invoke("settle_request", { sessionId: request.session_id, id: request.id });
   });
+}
+
+// An image of a request over the window; a click or Escape closes it.
+function showRequestImage(url, alt) {
+  const dialog = document.getElementById("request-image");
+  const image = dialog.querySelector("img");
+  image.src = url;
+  image.alt = alt;
+  dialog.showModal();
 }
 
 // A prompt from the control center, typed as the user's message: in the pane of this window that
@@ -1473,6 +1483,8 @@ const overview = new Overview(document.getElementById("overview"), {
       .catch(setStatus),
   onSetup: openHelp,
   onSetAside: (request) => invoke("settle_request", { sessionId: request.session_id, id: request.id }),
+  images: new RequestImages((request, name) => invoke("request_image", { sessionId: request.session_id, id: request.id, name }), imageType),
+  onShowImage: showRequestImage,
 });
 
 // ui.js, the user's additions, run once approved (ui-code.js).
@@ -1640,6 +1652,7 @@ document.getElementById("rename-form").addEventListener("submit", renameSession)
 document.getElementById("away-form").addEventListener("submit", setAway);
 document.getElementById("hide-form").addEventListener("submit", hideSession);
 document.getElementById("hide-cancel").addEventListener("click", () => document.getElementById("confirm-hide").close());
+document.getElementById("request-image").addEventListener("click", (event) => event.currentTarget.close());
 document.getElementById("helper-done").addEventListener("click", () => document.getElementById("helper").close());
 document.getElementById("picker-query").addEventListener("input", filterPicker);
 document.getElementById("picker-query").addEventListener("keydown", onPickerKey);
