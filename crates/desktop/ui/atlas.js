@@ -1334,7 +1334,7 @@ export class AtlasWindow {
       const { planet } = body;
       const image = this.images.get(body.planet.note.path) ?? null;
       // A planet the 3D painter has not lit yet waits a few frames unseen rather than show its 2D look.
-      const waiting = !image && body.pr >= 0.9 && this.painter?.ok === true;
+      const waiting = !image && body.pr >= 0.9 && this.painter?.soon(performance.now()) === true;
       if (planet.ring && body.pr >= 2 && !image && !waiting) this.drawRing(body, "back", fog);
       if (body.pr >= 0.9 && !waiting) {
         // A planet is solid: the gas behind it does not show through, even once it is dimmed.
