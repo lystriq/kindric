@@ -125,10 +125,8 @@ export class ArtifactsView extends ArtifactsBoard {
   dispose() {
     window.removeEventListener("focus", this.onBack);
     this.reading += 1;
-    this.request += 1;
-    this.previews?.disconnect();
-    this.leaveViewer();
-    this.forgetThumbnails();
+    this.letGo();
+    this.images.keepOnly();
     this.element.remove();
   }
 }

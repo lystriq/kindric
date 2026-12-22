@@ -7,7 +7,7 @@ import { fitView, matched, panned, resized, toggled, wheelFactor, zoomTo } from 
 export const STEP = 1.25;
 
 export class ImageView {
-  // `load(file)` gives the address of an image, or null; `say(text)` shows the zoom.
+  // `load(file)` gives the address of an image, let go of here once it is read, or null; `say(text)` shows the zoom.
   constructor({ load, say }) {
     this.load = load;
     this.say = say;
@@ -49,6 +49,7 @@ export class ImageView {
         () => true,
         () => false,
       );
+      URL.revokeObjectURL(url);
     }
     if (request !== this.request) return;
     if (!read) {

@@ -1,6 +1,7 @@
 import { DirectoryField } from "./directories.js";
 import { icon } from "./icons.js";
 import { imageType, Panes, sameSession } from "./panes.js";
+import { SmallImages } from "./small-images.js";
 import { applyTheme, customColorsOf, nextProjectTheme, nextTheme, themeNamed, THEMES } from "./themes.js";
 import { mark, note, startTrace, traced } from "./trace.js";
 import { askTrust } from "./helper.js";
@@ -431,42 +432,23 @@ async function readNewArtifacts() {
     return;
   }
   if (!overview.setArtifacts(artifacts)) return;
-  forgetThumbnails([...artifacts.files, ...overview.keptShown()]);
+  smallImages.keepOnly(new Set([...artifacts.files, ...overview.keptShown()].map(smallImageKey)));
   if (panes.state !== null) panes.decorate();
   renderChips(lastView);
   renderOverview();
 }
 
-// Thumbnails of the control center, by "project/group/name": read once while the file is new or
-// in the detail of the session picked.
-const thumbnails = new Map();
+// Small images of the control center, by "project/group/name": kept while the file is new or in the
+// detail of the session picked.
+const smallImages = new SmallImages();
 
-function thumbnailKey(artifact) {
+function smallImageKey(artifact) {
   return `${artifact.project ?? ""}/${artifact.group ?? ""}/${artifact.name}`;
 }
 
 function thumbnailOf(artifact) {
-  const key = thumbnailKey(artifact);
-  if (!thumbnails.has(key)) {
-    const args = { project: artifact.project, group: artifact.group, name: artifact.name };
-    thumbnails.set(
-      key,
-      invoke("artifact_bytes", args).then(
-        (bytes) => URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: imageType(artifact.name) })),
-        () => null,
-      ),
-    );
-  }
-  return thumbnails.get(key);
-}
-
-function forgetThumbnails(artifacts) {
-  const still = new Set(artifacts.map(thumbnailKey));
-  for (const [key, url] of thumbnails) {
-    if (still.has(key)) continue;
-    thumbnails.delete(key);
-    url.then((address) => address && URL.revokeObjectURL(address));
-  }
+  const args = { project: artifact.project, group: artifact.group, name: artifact.name };
+  return smallImages.address(smallImageKey(artifact), imageType(artifact.name), () => invoke("artifact_bytes", args));
 }
 
 // The closed group of a session's account, whose artifacts are kept apart; null for the others.
