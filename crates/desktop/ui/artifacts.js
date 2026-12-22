@@ -4,6 +4,7 @@
 // every change is a command, and this module draws what it reads back.
 
 import { imageType } from "./panes.js";
+import { SmallImages } from "./small-images.js";
 import { ArtifactViewer } from "./artifact-viewer.js";
 import { nearestShown } from "./artifact-zoom.js";
 import { addTarget, chipIndex, drawnFrom, groupChips, groupInPlay, groupLabel, keptBy, newestFirst } from "./artifacts-board.js";
@@ -74,7 +75,7 @@ export class ArtifactsBoard {
     // True while a file is shown over the whole root, the steps asked over it included.
     this.viewing = false;
     this.viewer = new ArtifactViewer({
-      load: (file) => this.thumbnail(file),
+      load: (file) => this.fullImage(file),
       address: (file) => this.pageUrl(file),
       read: (file) => invoke("artifact_text", this.args({ group: file.group, name: file.name })),
       thumb: (file) => this.picture(file),
@@ -87,15 +88,15 @@ export class ArtifactsBoard {
         error: onError,
       },
     });
-    // The list drawn and the rows it shows: moving the selection keeps it, and its page previews.
+    // The list drawn and the rows it shows: moving the selection keeps it, and its previews.
     this.list = null;
     this.listRows = null;
-    // Loads a page's preview once its row comes into view.
+    // Loads what a row shows of its file, an image or a page, once the row comes into view.
     this.previews = null;
     this.choices = [];
     this.choice = 0;
     this.naming = null;
-    this.thumbnails = new Map();
+    this.images = new SmallImages();
     // The names of the files found new since this opening: they stay marked while it lasts, moved or
     // not, though Rust no longer counts them as new.
     this.fresh = new Set();
@@ -187,6 +188,7 @@ export class ArtifactsBoard {
     } else {
       this.drawn = drawn;
       this.files = newestFirst(this.shown);
+      this.images.keepOnly(new Set(this.files.map((file) => this.imageKey(file))));
       this.chips = groupChips(this.shown);
       this.chip = this.chips[chipIndex(this.chips, this.chip)];
       this.rows = keptBy(this.files, this.chip);
@@ -237,8 +239,8 @@ export class ArtifactsBoard {
       [...this.list.children].forEach((row, index) => row.classList.toggle("selected", index === this.selected));
     } else {
       this.previews?.disconnect();
-      this.previews = new IntersectionObserver((seen) => this.loadPreviews(seen));
       const list = element("ol", "artifacts-list");
+      this.previews = new IntersectionObserver((seen) => this.loadPreviews(seen), { root: list, rootMargin: "200px 0px" });
       this.rows.forEach((row, index) => list.append(this.item(row, index)));
       if (this.rows.length === 0) list.append(element("li", "artifact muted", `nothing in ${this.chip.label}: m moves a file here, or a adds one`));
       const top = this.list?.scrollTop ?? 0;
@@ -246,6 +248,7 @@ export class ArtifactsBoard {
       list.scrollTop = top;
       this.list = list;
       this.listRows = this.rows;
+      for (const row of this.rows) if (row.shown === "image") this.images.prepare(...this.imageOf(row));
     }
     this.list.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
   }
@@ -274,9 +277,8 @@ export class ArtifactsBoard {
     const row = element("li", "artifact");
     row.classList.toggle("selected", index === this.selected);
     const thumb = element("span", "artifact-thumb", file.shown === "image" ? "" : (file.name.split(".").pop() || "file").slice(0, 4));
-    if (file.shown === "image") this.picture(file).then((image) => image && thumb.replaceChildren(image));
-    if (file.shown === "page") {
-      thumb.pageFile = file;
+    if (file.shown === "image" || file.shown === "page") {
+      thumb.file = file;
       this.previews.observe(thumb);
     }
     row.append(thumb, element("span", "artifact-name", file.name));
@@ -292,41 +294,49 @@ export class ArtifactsBoard {
     return row;
   }
 
-  async thumbnail(file) {
-    const key = `${file.group ?? ""}/${file.name}`;
-    if (!this.thumbnails.has(key)) {
-      this.thumbnails.set(
-        key,
-        invoke("artifact_bytes", this.args({ group: file.group, name: file.name })).then(
-          (bytes) => URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: imageType(file.name) })),
-          () => null,
-        ),
-      );
-    }
-    return this.thumbnails.get(key);
+  bytes(file) {
+    return invoke("artifact_bytes", this.args({ group: file.group, name: file.name }));
+  }
+
+  // What makes the small image of `file`: its key (a file written again is another image), its type
+  // and how to read it.
+  imageOf(file) {
+    return [this.imageKey(file), imageType(file.name), () => this.bytes(file)];
+  }
+
+  imageKey(file) {
+    return JSON.stringify([this.project, this.closed, file.group, file.name, file.modified]);
+  }
+
+  // The address of the image itself, for the viewer, which lets go of it; null when it cannot be read.
+  fullImage(file) {
+    return this.bytes(file).then(
+      (bytes) => URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: imageType(file.name) })),
+      () => null,
+    );
   }
 
   loadPreviews(seen) {
     for (const entry of seen) {
       if (!entry.isIntersecting) continue;
       this.previews.unobserve(entry.target);
-      this.preview(entry.target, entry.target.pageFile);
+      this.preview(entry.target, entry.target.file);
     }
   }
 
-  // On an error the thumbnail keeps its "html".
+  // On an error the thumbnail of a page keeps its "html".
   async preview(thumb, file) {
-    const frame = await this.picture(file);
-    if (frame === null) return;
-    thumb.classList.add("page-preview");
-    thumb.replaceChildren(frame);
+    const picture = await this.picture(file);
+    if (picture === null) return;
+    thumb.classList.toggle("page-preview", file.shown === "page");
+    thumb.replaceChildren(picture);
   }
 
-  // What a small box shows of `file`: the image, or the page itself, drawn at a window's size and
+  // What a small box shows of `file`: the image, reduced, or the page, drawn at a window's size and
   // shrunk by the style; null for any other file, or one that cannot be read.
   async picture(file) {
     if (file.shown === "image") {
-      const url = await this.thumbnail(file);
+      const url = await this.images.address(...this.imageOf(file));
       return url && Object.assign(element("img"), { src: url, alt: "" });
     }
     if (file.shown !== "page") return null;
@@ -349,10 +359,16 @@ export class ArtifactsBoard {
     return `${convertFileSrc("", PAGE_SCHEME)}${folder}/${encodeURIComponent(file.name)}`;
   }
 
-  async forgetThumbnails() {
-    const urls = await Promise.all(this.thumbnails.values());
-    for (const url of urls) if (url) URL.revokeObjectURL(url);
-    this.thumbnails.clear();
+  // Closed: the list goes with its pages, which stay in memory as long as they are in the document.
+  // The small images stay for the next opening. What is being read is not drawn any more.
+  letGo() {
+    this.request += 1;
+    this.leaveViewer();
+    this.previews?.disconnect();
+    this.list = null;
+    this.listRows = null;
+    this.body.replaceChildren();
+    this.images.stopAhead();
   }
 
   renderView() {
@@ -699,8 +715,7 @@ export class ArtifactsWindow extends ArtifactsBoard {
       this.back();
     });
     dialog.addEventListener("close", () => {
-      this.leaveViewer();
-      this.forgetThumbnails();
+      this.letGo();
       onClose();
     });
   }

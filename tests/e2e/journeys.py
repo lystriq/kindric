@@ -1730,6 +1730,12 @@ class ArtifactImageViewer(Journey):
 
         driver.press(CONTROL, SHIFT, "a")
         wait_until("the four files", lambda: artifact_heads(driver) == ["unsorted · 4"])
+        # The list shows reduced copies, never the files: read whole, a list of screenshots kept
+        # hundreds of megabytes in the page.
+        widths = """const images = [...document.querySelectorAll('#artifacts .artifact-thumb img')];
+          return images.length === 3 && images.every((image) => image.naturalWidth > 0) && images.map((image) => image.naturalWidth);"""
+        for width in wait_until("the small images of the list", lambda: driver.script(widths)):
+            self.assertLessEqual(width, 144)
         driver.press(ENTER)
 
         # A small image at its real size, in the middle.
@@ -1818,6 +1824,7 @@ class ArtifactImageViewer(Journey):
         self.assertEqual(sorted(artifact_heads(driver)), ["drafts · 1", "unsorted · 2"])
         driver.press(ESCAPE)
         wait_until("the window closed", lambda: not dialog_open(driver, "artifacts"))
+        self.assertEqual(driver.script("return document.querySelectorAll('#artifacts img, #artifacts iframe').length;"), 0, "the window closed keeps no image")
 
 
 # The two images compared: their names, the part of each in the middle of its half and their width.
