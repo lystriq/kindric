@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
+use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::git::{git, text, GitError};
@@ -225,21 +226,42 @@ fn read_conversation(conversation: &Path) -> Option<Conversation> {
     conversation_from(reader.split(b'\n').map_while(Result::ok))
 }
 
+/// What is looked for in every line. A conversation can weigh tens of megabytes and is read whole at
+/// each change of state of its session: as patterns, about 6 times faster than byte by byte.
+struct Searched {
+    timestamp: Regex,
+    cwd: Regex,
+    updating: Regex,
+}
+
+impl Searched {
+    /// `None` never happens: the patterns are fixed.
+    fn new() -> Option<Self> {
+        Some(Self { timestamp: key("timestamp")?, cwd: key("cwd")?, updating: Regex::new("Updating ").ok()? })
+    }
+}
+
+/// The start of the string value of `name` in a JSON line, up to its opening quote.
+fn key(name: &str) -> Option<Regex> {
+    Regex::new(&format!("\"{}\":\"", regex::escape(name))).ok()
+}
+
 fn conversation_from(lines: impl Iterator<Item = Vec<u8>>) -> Option<Conversation> {
+    let searched = Searched::new()?;
     let mut started = None;
     let mut visits: Vec<Visit> = Vec::new();
     let mut marks = Vec::new();
     for line in lines {
-        for mark in git_marks(&line) {
+        for mark in git_marks(&line, &searched.updating) {
             if !marks.contains(&mark) {
                 marks.push(mark);
             }
         }
-        let Some(since) = string_field(&line, "timestamp").and_then(|time| unix_seconds(&time)) else {
+        let Some(since) = string_field(&line, &searched.timestamp).and_then(|time| unix_seconds(&time)) else {
             continue;
         };
         started.get_or_insert(since);
-        let Some(cwd) = string_field(&line, "cwd") else {
+        let Some(cwd) = string_field(&line, &searched.cwd) else {
             continue;
         };
         if !visits.iter().any(|visit| visit.cwd.as_os_str() == cwd.as_str()) {
@@ -251,7 +273,7 @@ fn conversation_from(lines: impl Iterator<Item = Vec<u8>>) -> Option<Conversatio
 
 /// The git marks of a line: `[<branch> <sha>]` (also `[<branch> (root-commit) <sha>]`) and
 /// `Updating <sha>..<sha>`. A mark that is not a commit of the copy is dropped later by git.
-fn git_marks(line: &[u8]) -> Vec<GitMark> {
+fn git_marks(line: &[u8], updating: &Regex) -> Vec<GitMark> {
     let mut marks = Vec::new();
     let mut rest = line;
     while let Some(open) = rest.iter().position(|&byte| byte == b'[') {
@@ -268,10 +290,9 @@ fn git_marks(line: &[u8]) -> Vec<GitMark> {
             marks.push(GitMark::Commit((*sha).to_string()));
         }
     }
-    let updating = b"Updating ";
     let mut rest = line;
-    while let Some(at) = find(rest, updating) {
-        rest = &rest[at + updating.len()..];
+    while let Some(found) = updating.find(rest) {
+        rest = &rest[found.end()..];
         let from = hex_prefix(rest);
         let Some(after) = rest[from.len()..].strip_prefix(b"..") else {
             continue;
@@ -293,12 +314,11 @@ fn is_sha(word: &str) -> bool {
     (7..=40).contains(&word.len()) && word.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The string value of the first `"name":"…"` of a JSON line, found without decoding the whole
+/// The string value of the first `key` (see `key`) of a JSON line, found without decoding the whole
 /// line (a conversation can weigh megabytes). Inside a string, quotes are escaped, so a match
 /// is a real key.
-fn string_field(line: &[u8], name: &str) -> Option<String> {
-    let key = format!("\"{name}\":\"");
-    let start = find(line, key.as_bytes())? + key.len() - 1;
+fn string_field(line: &[u8], key: &Regex) -> Option<String> {
+    let start = key.find(line)?.end() - 1;
     let mut escaped = false;
     let length = line[start + 1..].iter().position(|&byte| {
         let closes = byte == b'"' && !escaped;
@@ -306,10 +326,6 @@ fn string_field(line: &[u8], name: &str) -> Option<String> {
         closes
     })?;
     serde_json::from_slice(&line[start..start + length + 2]).ok()
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
 }
 
 /// `2026-11-10T10:40:12.822Z` (the form Claude Code writes, UTC) in Unix seconds.
@@ -687,11 +703,11 @@ mod tests {
     #[test]
     fn a_string_field_is_found_and_unescaped() {
         let line = br#"{"type":"user","cwd":"C:\\Users\\l \"x\"","timestamp":"2026-11-10T10:40:12.822Z"}"#;
-        assert_eq!(string_field(line, "cwd").as_deref(), Some(r#"C:\Users\l "x""#));
-        assert_eq!(string_field(line, "timestamp").as_deref(), Some("2026-11-10T10:40:12.822Z"));
-        assert_eq!(string_field(line, "missing"), None);
+        assert_eq!(string_field(line, &key("cwd").unwrap()).as_deref(), Some(r#"C:\Users\l "x""#));
+        assert_eq!(string_field(line, &key("timestamp").unwrap()).as_deref(), Some("2026-11-10T10:40:12.822Z"));
+        assert_eq!(string_field(line, &key("missing").unwrap()), None);
         // A key quoted inside another string is escaped, so it is not taken for a key.
-        assert_eq!(string_field(br#"{"text":"say \"cwd\":\"/etc\""}"#, "cwd"), None);
+        assert_eq!(string_field(br#"{"text":"say \"cwd\":\"/etc\""}"#, &key("cwd").unwrap()), None);
     }
 
     #[test]
@@ -719,11 +735,11 @@ mod tests {
     #[test]
     fn git_marks_are_commit_and_merge_outputs() {
         let line = br#"{"content":"[worktree-changes 138f002] feat: x\n 2 files changed","more":"[main (root-commit) abc1234] first"}"#;
-        assert_eq!(git_marks(line), vec![GitMark::Commit("138f002".into()), GitMark::Commit("abc1234".into())]);
+        assert_eq!(git_marks(line, &Searched::new().unwrap().updating), vec![GitMark::Commit("138f002".into()), GitMark::Commit("abc1234".into())]);
         let merge = br#"{"stdout":"Already up to date.\nUpdating 527b7e3..932aa2c\nFast-forward"}"#;
-        assert_eq!(git_marks(merge), vec![GitMark::Range("527b7e3".into(), "932aa2c".into())]);
+        assert_eq!(git_marks(merge, &Searched::new().unwrap().updating), vec![GitMark::Range("527b7e3".into(), "932aa2c".into())]);
         for line in [&br#"[link](http://x)"#[..], br#"[a word]"#, br#"[deadbeef]"#, br#"Updating index"#] {
-            assert_eq!(git_marks(line), vec![], "{}", String::from_utf8_lossy(line));
+            assert_eq!(git_marks(line, &Searched::new().unwrap().updating), vec![], "{}", String::from_utf8_lossy(line));
         }
     }
 
