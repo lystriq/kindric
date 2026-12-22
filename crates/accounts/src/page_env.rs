@@ -3,7 +3,8 @@
 //!
 //! On Linux, WebKit draws the page in a process of its own, which inherits the window's environment.
 //! glibc keeps what that process frees for later use: after the atlas or a list of images, about a
-//! hundred megabytes stay in it while nothing shows them. Two variables have them given back.
+//! hundred megabytes stay in it while nothing shows them. Two variables have them given back. A
+//! third keeps the page's JavaScript from waking a thread per processor, up to eight, to collect a small heap.
 
 use std::process::Command;
 
@@ -18,12 +19,18 @@ const TRIM: (&str, &str) = ("MALLOC_TRIM_THRESHOLD_", "131072");
 /// Two heaps, not eight for each processor: each one keeps its own free memory.
 #[cfg(any(target_os = "linux", test))]
 const HEAPS: (&str, &str) = ("MALLOC_ARENA_MAX", "2");
+/// Two threads mark what the page's JavaScript still uses, not eight. A terminal that writes has the
+/// heap collected several times a second, and it is small: waking the others cost more than they
+/// did, about 3 % of a processor for one session at work. With one thread alone, fast output showed
+/// longer pauses and the atlas kept more memory.
+#[cfg(any(target_os = "linux", test))]
+const MARKERS: (&str, &str) = ("JSC_numberOfGCMarkers", "2");
 
 /// The variables to set for the page, the mark included; `current` reads the environment. Those the
 /// user set are left as they are.
 #[cfg(any(target_os = "linux", test))]
 fn for_page(current: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<(&'static str, String)> {
-    let chosen: Vec<(&str, &str)> = [TRIM, HEAPS].into_iter().filter(|(name, _)| current(name).is_none()).collect();
+    let chosen: Vec<(&str, &str)> = [TRIM, HEAPS, MARKERS].into_iter().filter(|(name, _)| current(name).is_none()).collect();
     if chosen.is_empty() {
         return Vec::new();
     }
@@ -68,17 +75,21 @@ pub fn keep_from(command: &mut Command) -> &mut Command {
 mod tests {
     use super::*;
 
+    fn set(name_and_value: (&'static str, &str)) -> (&'static str, String) {
+        (name_and_value.0, name_and_value.1.to_string())
+    }
+
     #[test]
-    fn the_page_gets_both_variables_and_their_names_are_marked() {
-        let set = for_page(|_| None);
-        assert_eq!(set, [(TRIM.0, TRIM.1.to_string()), (HEAPS.0, HEAPS.1.to_string()), (MARK, format!("{} {}", TRIM.0, HEAPS.0))]);
-        assert_eq!(marked(Some(&set[2].1)), [TRIM.0, HEAPS.0, MARK]);
+    fn the_page_gets_every_variable_and_their_names_are_marked() {
+        let names = format!("{} {} {}", TRIM.0, HEAPS.0, MARKERS.0);
+        assert_eq!(for_page(|_| None), [set(TRIM), set(HEAPS), set(MARKERS), (MARK, names.clone())]);
+        assert_eq!(marked(Some(&names)), [TRIM.0, HEAPS.0, MARKERS.0, MARK]);
     }
 
     #[test]
     fn a_variable_of_the_user_is_neither_changed_nor_marked() {
-        let set = for_page(|name| (name == HEAPS.0).then(|| "8".into()));
-        assert_eq!(set, [(TRIM.0, TRIM.1.to_string()), (MARK, TRIM.0.to_string())]);
+        let found = for_page(|name| (name == HEAPS.0).then(|| "8".into()));
+        assert_eq!(found, [set(TRIM), set(MARKERS), (MARK, format!("{} {}", TRIM.0, MARKERS.0))]);
         assert!(for_page(|_| Some("1".into())).is_empty());
     }
 

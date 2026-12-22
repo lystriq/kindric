@@ -4478,8 +4478,10 @@ class TerminalOfASession(Journey):
         # shell it opens.
         self.run_in_shell("env > shell-env.txt; touch env-written.txt")
         wait_until("the variables of the shell", lambda: os.path.exists(os.path.join(PROJECT, "env-written.txt")))
-        self.assertNotRegex(read_text(os.path.join(PROJECT, "shell-env.txt")), "(?m)^(MALLOC_|KINDRIC_PAGE_ENV)")
-        self.assertIn("MALLOC_TRIM_THRESHOLD_=131072", variables_of("WebKitWebProces"))
+        self.assertNotRegex(read_text(os.path.join(PROJECT, "shell-env.txt")), "(?m)^(MALLOC_|JSC_|KINDRIC_PAGE_ENV)")
+        page = variables_of("WebKitWebProces")
+        self.assertIn("MALLOC_TRIM_THRESHOLD_=131072", page)
+        self.assertIn("JSC_numberOfGCMarkers=2", page)
         driver.screenshot(os.path.join(OUT, "TerminalOfASession-shell.png"))
 
         # A program that follows the mouse gets the wheel that goes sideways, and with Shift.
