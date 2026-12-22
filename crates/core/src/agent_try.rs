@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::accounts::{claude_command, dir_of, is_implicit};
 
 /// The model that answers.
-const MODEL: &str = "sonnet";
+const MODEL: &str = "haiku";
 
 const TIMEOUT: Duration = Duration::from_secs(180);
 /// At most this many requests, and this many characters each.

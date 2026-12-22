@@ -371,7 +371,7 @@ The guard keeps git, packages and tools in your hands: the session gives you the
 kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreToolUse for `Bash`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, and for [your own rules](#your-rules-as-hooks) also on UserPromptSubmit and on Stop. Once on, it refuses before it runs, and tells the session why and what to do instead:
 
 - a command that changes the environment: pacman, yay or paru installing or removing, pip install, `python -m venv`, uv sync, venv or add, a global npm or yarn package, mise use or install, cargo install, rustup install or add, omarchy pkg add. Their reads pass (`pacman -Q`, `pip list`, `npm install` in a project, `cargo add`).
-- writing over a decision that exists, `projets/<zone>/decisions/<file>` in the memory: with a tool, or with `>`, `tee`, `sed -i`, `mv` or `cp`. A new decision passes, and so does `>>`.
+- writing over a decision that exists, `projets/<zone>/decisions/<file>` in the memory: with a tool, or with `>`, `tee`, `sed -i`, `mv` or `cp`. A new decision passes, and so does `>>`. Nor may one be taken away: `rm`, `rmdir`, `unlink`, `shred` or `mv` on it, on a pattern in its folder, or on a folder that holds decisions.
 - git that writes. What reads passes: status, log, diff, show, fetch, `branch` and `tag` that list, `stash list`, `worktree list`, `remote -v`, `config --get`, and a few more. While you are away from a session, git is left to the hook of absence.
 - `ollama serve`, `llama-server` and `qwen4-server` started by hand: they start through their systemd unit.
 

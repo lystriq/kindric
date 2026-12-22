@@ -135,7 +135,7 @@ pub fn save(paths: &Paths, zone: Option<&str>, previous: Option<&Previous>, inpu
         return fail("an agent needs a description: it is how a session knows when to call it");
     }
     if let Some(model) = input.model.as_deref().filter(|model| !valid_model(model)) {
-        return fail(format!("{model:?} cannot name a model: an alias as sonnet, or an id as claude-sonnet-5-5"));
+        return fail(format!("{model:?} cannot name a model: an alias as sonnet, or an id as claude-sonnet-5-6"));
     }
     let dir = agents_dir(paths, zone)?;
     let before = match previous {
