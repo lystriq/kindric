@@ -5,7 +5,6 @@
 //! glibc keeps what that process frees for later use: after the atlas or a list of images, about a
 //! hundred megabytes stay in it while nothing shows them. Two variables have them given back.
 
-use std::ffi::OsString;
 use std::process::Command;
 
 /// Holds the names of the variables the window set, so that only those are removed: one the user set
@@ -14,13 +13,16 @@ const MARK: &str = "KINDRIC_PAGE_ENV";
 
 /// Memory freed at the end of a heap goes back to the system from 128 KiB on. That is glibc's own
 /// value, until it raises it as large blocks are freed: set, it stays there.
+#[cfg(any(target_os = "linux", test))]
 const TRIM: (&str, &str) = ("MALLOC_TRIM_THRESHOLD_", "131072");
 /// Two heaps, not eight for each processor: each one keeps its own free memory.
+#[cfg(any(target_os = "linux", test))]
 const HEAPS: (&str, &str) = ("MALLOC_ARENA_MAX", "2");
 
 /// The variables to set for the page, the mark included; `current` reads the environment. Those the
 /// user set are left as they are.
-fn for_page(current: impl Fn(&str) -> Option<OsString>) -> Vec<(&'static str, String)> {
+#[cfg(any(target_os = "linux", test))]
+fn for_page(current: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<(&'static str, String)> {
     let chosen: Vec<(&str, &str)> = [TRIM, HEAPS].into_iter().filter(|(name, _)| current(name).is_none()).collect();
     if chosen.is_empty() {
         return Vec::new();
