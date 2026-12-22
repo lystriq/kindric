@@ -22,7 +22,7 @@ const HINT = "a add · enter open · ← → group · m move · n new group · r
 const VIEW_HINTS = {
   image: "← → file · wheel + - zoom · 0 fit · 1 real size · double click both · c compare · ctrl+c copy · o open · m move · del delete · esc list",
   compare: "← → the image on the right · wheel + - zoom both · 0 fit · 1 real size · ctrl+c copy, o open, del delete the right one · c esc one image",
-  page: "the keys go to the page · alt+← → file · ctrl+wheel, ctrl + - 0 zoom · esc list",
+  page: "← → file · the other keys go to the page · ctrl+wheel, ctrl + - 0 zoom · esc list",
   pdf: "← → file · o open · m move · del delete · esc list · a click in the PDF gives it the keys, its links open only outside kindric",
   text: "← → file · ↑ ↓ scroll · + - 0 size · ctrl+c copy · o open · m move · del delete · esc list",
 };
@@ -658,11 +658,7 @@ export class ArtifactsBoard {
     const command = ctrlKey || metaKey;
     // Ctrl+Shift+0 to 9 go to the tabs.
     if (command && shiftKey && code.startsWith("Digit")) return false;
-    if (altKey) {
-      if (command || (key !== "ArrowLeft" && key !== "ArrowRight")) return false;
-      this.viewer.step(key === "ArrowLeft" ? -1 : 1);
-      return true;
-    }
+    if (altKey) return false;
     if (command && key.toLowerCase() === "c") {
       this.viewer.copy();
       return true;

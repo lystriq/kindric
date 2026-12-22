@@ -8,11 +8,18 @@
     parent.postMessage(message, "*");
   };
 
+  // Where the arrows already do something: a text, a choice, a slider, a video.
+  const ARROW_USERS = "input:not([type=button], [type=submit], [type=reset], [type=checkbox], [type=file], [type=image]), textarea, select, audio, video, iframe";
+  const usesArrows = (event) => {
+    const target = event.composedPath()[0];
+    return target instanceof Element && (target.isContentEditable || target.matches(ARROW_USERS));
+  };
+
   addEventListener("keydown", (event) => {
     if (event.defaultPrevented) return;
     const { key, code, altKey, ctrlKey, metaKey, shiftKey } = event;
     if (key === "Escape") tell(event, "kindric:back");
-    else if (altKey && !ctrlKey && !metaKey && !shiftKey && (key === "ArrowLeft" || key === "ArrowRight")) tell(event, key === "ArrowLeft" ? "kindric:previous" : "kindric:next");
+    else if ((key === "ArrowLeft" || key === "ArrowRight") && !altKey && !ctrlKey && !metaKey && !shiftKey && !usesArrows(event)) tell(event, key === "ArrowLeft" ? "kindric:previous" : "kindric:next");
     else if ((ctrlKey || metaKey) && !altKey) {
       if (key === "+" || key === "=") tell(event, "kindric:zoom-in");
       else if (key === "-") tell(event, "kindric:zoom-out");
