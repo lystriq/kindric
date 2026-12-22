@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kindric_accounts::Paths;
-use kindric_accounts::memory::{Memory, Reader};
+use kindric_accounts::memory::{HOOK_RULES_FILE, Memory, Reader};
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 
@@ -20,7 +20,7 @@ use crate::away::program;
 use crate::guard::flattened;
 
 /// The name of a file of rules, in `global/` and in a zone.
-pub const FILE: &str = "regles-hooks.toml";
+pub const FILE: &str = HOOK_RULES_FILE;
 
 /// What a rule watches.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]

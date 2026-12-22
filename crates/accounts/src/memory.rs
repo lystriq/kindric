@@ -64,6 +64,9 @@ const GLOBAL: &str = "global";
 /// that the user's rules can change without changing theirs.
 pub const CLOSED_GLOBAL: &str = "global-ferme";
 const OPENED_AT_STARTUP: [&str; 2] = [GLOBAL, "setup"];
+/// The rules kept as hooks, in `global/` and in a zone. `kindric guard-hook` applies them and gives
+/// their message when one goes off: no session receives the file as text.
+pub const HOOK_RULES_FILE: &str = "regles-hooks.toml";
 const PROJECT_DIRS: [&str; 4] = ["status", "decisions", "lessons", "knowledge"];
 const INSTRUCTIONS: &str = "claude.md";
 const SKILLS: &str = "skills.md";
@@ -343,7 +346,7 @@ impl Memory {
 
     /// The rules a closed group receives: the files of `global-ferme/` if it exists, else of `global/`.
     pub fn closed_global_text(&self) -> io::Result<String> {
-        joined_text(files_under(&closed_global_dir(&self.root))?)
+        joined_text(texts_under(&closed_global_dir(&self.root))?)
     }
 
     /// The `INDEX.md` of `project`: all a session of a closed group opens of its zone at startup.
@@ -359,7 +362,7 @@ impl Memory {
     fn opened_by_every_session(&self) -> io::Result<Vec<PathBuf>> {
         let mut files = Vec::new();
         for name in OPENED_AT_STARTUP {
-            files.extend(files_under(&self.root.join(name))?);
+            files.extend(texts_under(&self.root.join(name))?);
         }
         Ok(files)
     }
@@ -414,13 +417,14 @@ impl Memory {
         }
     }
 
-    /// Counts `global/`, `setup/` and the files of the project's zone. What sessions open on
-    /// demand is left out: `perso/`, `skills/` and the other folders of the zone.
+    /// Counts `global/`, `setup/` (without the rules kept as hooks) and the files of the
+    /// project's zone. What sessions open on demand is left out: `perso/`, `skills/` and the
+    /// other folders of the zone.
     pub fn startup_size(&self, project: &str, warning_bytes: u64) -> io::Result<StartupSize> {
         let zone = self.zone(project)?;
         let mut bytes = 0;
-        for name in OPENED_AT_STARTUP {
-            bytes += dir_size(&self.root.join(name))?;
+        for file in self.opened_by_every_session()? {
+            bytes += file_size(&file)?;
         }
         for name in PROJECT_FILES {
             bytes += file_size(&zone.join(name))?;
@@ -444,6 +448,13 @@ impl Memory {
 pub fn closed_global_dir(root: &Path) -> PathBuf {
     let frozen = root.join(CLOSED_GLOBAL);
     if frozen.is_dir() { frozen } else { root.join(GLOBAL) }
+}
+
+/// The files under `dir` that sessions receive as text: all but the rules kept as hooks.
+pub fn texts_under(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut files = files_under(dir)?;
+    files.retain(|file| file.file_name().is_none_or(|name| name != HOOK_RULES_FILE));
+    Ok(files)
 }
 
 /// The comma-separated values of the header lines starting with `key`, trimmed, blanks left out.
@@ -502,8 +513,6 @@ fn read_text_if_present(path: &Path) -> io::Result<String> {
     }
 }
 
-/// The files of `dir` and its subfolders in name order; none if it does not exist. Links are
-/// not followed, like in `dir_size`.
 /// A missing file weighs nothing.
 fn file_size(path: &Path) -> io::Result<u64> {
     match fs::symlink_metadata(path) {
@@ -511,27 +520,6 @@ fn file_size(path: &Path) -> io::Result<u64> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
         Err(error) => Err(error),
     }
-}
-
-/// Files of `dir` and its subfolders; none if it does not exist. Links are not followed, so a
-/// link cannot make the walk loop.
-fn dir_size(dir: &Path) -> io::Result<u64> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error),
-    };
-    let mut bytes = 0;
-    for entry in entries {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            bytes += dir_size(&entry.path())?;
-        } else if kind.is_file() {
-            bytes += entry.metadata()?.len();
-        }
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -713,6 +701,21 @@ mod tests {
         write(root.join("projets/other/claude.md"), 1_000_000);
 
         assert_eq!(memory.startup_size("kindric", WARNING_BYTES).unwrap().bytes, 4683);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_rules_kept_as_hooks_are_neither_given_nor_counted() {
+        let root = scratch("hook-rules");
+        let memory = Memory::at(root.clone());
+        memory.ensure_project("app").unwrap();
+        fs::write(root.join("global/rules.md"), "RULES").unwrap();
+        fs::write(root.join("global").join(HOOK_RULES_FILE), "[[rule]]").unwrap();
+        fs::write(root.join("global/notes.txt"), "NOTES").unwrap();
+        assert_eq!(memory.startup_text("app").unwrap(), "NOTES\n\nRULES", "every other file is still given");
+        assert_eq!(memory.shared_startup_text().unwrap(), "NOTES\n\nRULES");
+        assert_eq!(memory.closed_global_text().unwrap(), "NOTES\n\nRULES");
+        assert_eq!(memory.startup_size("app", WARNING_BYTES).unwrap().bytes, 10);
         fs::remove_dir_all(root).unwrap();
     }
 

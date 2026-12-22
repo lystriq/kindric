@@ -273,7 +273,7 @@ fn memory_root(paths: &Paths) -> Option<PathBuf> {
 /// there is nothing to give.
 fn global_rules_text(memory_root: &Path) -> io::Result<Option<String>> {
     let mut parts = Vec::new();
-    for file in files::files_under(&memory::closed_global_dir(memory_root))? {
+    for file in memory::texts_under(&memory::closed_global_dir(memory_root))? {
         let text = fs::read_to_string(file)?;
         if !text.trim().is_empty() {
             parts.push(text.trim().to_string());
