@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, linkTarget, fixAllPrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines, gasPuffs, puffPoint, formReach, overviewOf, orbitPoint, orbitNormal, planetAxis, planetFrame } from "./atlas-scene.js";
+import { PlanetPainter, Programs } from "./planet-gl.js";
 
 function note(path, { bytes = 1200, lost = false } = {}) {
   return { path, description: path, date: "2026-11-01", lost, bytes };
@@ -442,4 +443,138 @@ test("the axis and the start of longitude stay square to each other", () => {
     const { axis, east } = planetAxis({ system: { inc: 0.7, node: 2 }, look3d: { seed, tilt: -0.4 } });
     assert.ok(Math.abs(axis.x * east.x + axis.y * east.y + axis.z * east.z) < 1e-9);
   }
+});
+
+// A painter without a screen, waiting for the 2 × 1 pixels it asked the GPU for.
+function painterWaiting() {
+  const { warn } = console;
+  console.warn = () => {};
+  const painter = new PlanetPainter();
+  console.warn = warn;
+  painter.ok = true;
+  painter.gl = { SYNC_STATUS: 1, SIGNALED: 2, getSyncParameter: () => 2, deleteSync() {}, bindBuffer() {}, getBufferSubData() {} };
+  painter.shown = null;
+  const ask = (key) => (painter.pending = { width: 2, tall: 1, drawn: new Map([[key, { canvas: null }]]), placed: new Map([[key, {}]]) });
+  return { painter, ask };
+}
+
+async function withBitmaps(make, run) {
+  const before = { ImageData: globalThis.ImageData, createImageBitmap: globalThis.createImageBitmap };
+  globalThis.ImageData = class {
+    constructor(data, width, height) {
+      Object.assign(this, { data, width, height });
+    }
+  };
+  globalThis.createImageBitmap = make;
+  try {
+    await run();
+  } finally {
+    Object.assign(globalThis, before);
+  }
+}
+
+test("the planets lit are shown as one bitmap once it is ready, and the one before is freed", async () => {
+  const made = [];
+  const make = async () => {
+    const bitmap = { closed: false, close: () => (bitmap.closed = true) };
+    made.push(bitmap);
+    return bitmap;
+  };
+  await withBitmaps(make, async () => {
+    const { painter, ask } = painterWaiting();
+    ask("a");
+    painter.collect();
+    painter.collect();
+    assert.equal(made.length, 1, "asked once, however many images pass meanwhile");
+    assert.equal(painter.drawn.has("a"), false, "not shown before it is ready");
+    await Promise.resolve();
+    assert.equal(painter.drawn.get("a").canvas, made[0]);
+    ask("b");
+    painter.collect();
+    assert.equal(made[0].closed, false, "still shown until the next one is ready");
+    await Promise.resolve();
+    assert.equal(painter.drawn.get("b").canvas, made[1]);
+    assert.deepEqual(made.map((bitmap) => bitmap.closed), [true, false]);
+  });
+});
+
+test("without a bitmap the planets go back to 2D", async () => {
+  const { warn } = console;
+  console.warn = () => {};
+  try {
+    await withBitmaps(() => Promise.reject(new Error("no memory")), async () => {
+      const { painter, ask } = painterWaiting();
+      ask("a");
+      painter.collect();
+      await new Promise((resolve) => setTimeout(resolve));
+      assert.equal(painter.ok, false);
+      assert.equal(painter.pending, null);
+    });
+  } finally {
+    console.warn = warn;
+  }
+});
+
+// A driver that makes a program when told to: `done(p)`; `refused` are those it does not take.
+function slowDriver({ beside = true } = {}) {
+  const made = [];
+  const gl = {
+    LINK_STATUS: "link",
+    made,
+    getExtension: () => (beside ? { COMPLETION_STATUS_KHR: "completion" } : null),
+    createProgram: () => {
+      assert.ok(made.every((p) => p.done || !beside), "starting one waits for the one before");
+      made.push({ done: false, taken: true, asked: 0 });
+      return made.at(-1);
+    },
+    getProgramParameter: (p, what) => {
+      if (what === "completion") return p.done;
+      assert.ok(p.done || !beside, "asking how it went waits for it");
+      return p.taken;
+    },
+    createShader: () => ({}),
+    getShaderInfoLog: () => "line 3",
+    getUniformLocation: (p, name) => name,
+    uniform1i: (at, value) => assert.deepEqual([at, value], ["u_one", 1]),
+  };
+  for (const name of ["shaderSource", "compileShader", "attachShader", "linkProgram", "useProgram", "getProgramInfoLog"]) gl[name] = () => {};
+  return gl;
+}
+
+test("the programs of the planets are made one at a time, and the page never waits for them", () => {
+  const gl = slowDriver();
+  const programs = new Programs(gl, { one: ["", ""], two: ["", ""] });
+  assert.equal(programs.ready(), null);
+  assert.equal(programs.ready(), null);
+  assert.equal(gl.made.length, 1, "the second is not started yet");
+  gl.made[0].done = true;
+  assert.equal(programs.ready(), null);
+  gl.made[1].done = true;
+  const made = programs.ready();
+  assert.deepEqual([made.one.p, made.two.p], gl.made);
+});
+
+test("a program the driver refuses is said, with why", () => {
+  const gl = slowDriver();
+  const programs = new Programs(gl, { bake: ["", ""] });
+  programs.ready();
+  Object.assign(gl.made[0], { done: true, taken: false });
+  assert.throws(() => programs.ready(), /bake: line 3/);
+});
+
+test("a driver that cannot work beside the page still makes them", () => {
+  const programs = new Programs(slowDriver({ beside: false }), { one: ["", ""] });
+  programs.ready();
+  assert.ok(programs.ready().one);
+});
+
+test("while the programs are made the planets are unseen a moment, then in 2D", () => {
+  const { painter } = painterWaiting();
+  painter.programs = { ready: () => null };
+  assert.equal(painter.frame([], 0, 1000, null).size, 0);
+  assert.equal(painter.soon(1100), true);
+  assert.equal(painter.soon(3000), false);
+  painter.programs = { ready: () => ({ bake: {} }) };
+  assert.equal(painter.canLight(), true);
+  assert.equal(painter.soon(3000), true);
 });

@@ -39,6 +39,8 @@ const FLOATS_PER_PLANET = 56;
 // time the canvas is read again whole by the page. Sooner when one shows up or grows or shrinks a lot.
 const LIGHT_EVERY_MS = 66;
 const SIDE_KEPT = [0.8, 1.25];
+// While the programs are made, the planets stay unseen this long, then show their 2D look.
+const UNSEEN_MS = 600;
 
 // How far past its radius a planet's image reaches: its ring, or its air.
 export function extentOf(look) {
@@ -87,7 +89,10 @@ in vec3 v_world;
 flat in vec4 v_seed, v_c1, v_c2, v_c3, v_atm, v_ring, v_ringc, v_c4, v_fx, v_cell, v_light, v_axis, v_map;
 `;
 
+// `u_one` is 1: a loop whose end is not written in the program stays a loop. Copied out turn by turn,
+// as the driver does otherwise, the program that makes the maps took it 25 s to build (1.6 s so).
 const NOISE = `
+uniform int u_one;
 float hash(vec3 p) {
   p = fract(p * 0.3183099 + 0.1);
   p *= 17.0;
@@ -106,7 +111,7 @@ const mat3 TURN = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64)
 // Fractal noise in about -1..1, with as many octaves as the planet's size on screen needs.
 float fbm(vec3 p, float octaves) {
   float sum = 0.0, amp = 0.5, norm = 0.0;
-  for (int i = 0; i < 10; i++) {
+  for (int i = 0; i < 10 * u_one; i++) {
     float w = clamp(octaves - float(i), 0.0, 1.0);
     if (w <= 0.0) break;
     sum += amp * w * noise(p);
@@ -122,7 +127,7 @@ vec2 cells(vec3 p, out vec3 cell) {
   vec3 f = fract(p);
   float d1 = 9.0, d2 = 9.0;
   cell = i;
-  for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+  for (int z = -1; z <= u_one; z++) for (int y = -1; y <= u_one; y++) for (int x = -1; x <= u_one; x++) {
     vec3 g = vec3(x, y, z);
     vec3 o = vec3(hash(i + g), hash(i + g + 11.1), hash(i + g + 27.3));
     vec3 r = g + o - f;
@@ -191,7 +196,7 @@ float craters(vec3 p, float density) {
   vec3 i = floor(p);
   vec3 f = fract(p);
   float h = 0.0;
-  for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+  for (int z = -1; z <= u_one; z++) for (int y = -1; y <= u_one; y++) for (int x = -1; x <= u_one; x++) {
     vec3 g = vec3(x, y, z);
     vec3 cell = i + g;
     if (hash(cell + 3.7) > density) continue;
@@ -454,8 +459,20 @@ void main() {
   facing = 1.0;
 
   vec3 nl = l;
-  float h0 = heightAt(l, type);
   bool smooth_ = type == 2 || type == 6 || type == 7 || type == 13 || type == 15;
+  // The height here, then a step away on two sides for the slope: in a loop, so that the relief is
+  // in the program once.
+  float eps = clamp(1.2 / max(v_px, 1.0), 0.0012, 0.03);
+  vec3 t1 = normalize(cross(l, abs(l.y) < 0.95 ? vec3(0, 1, 0) : vec3(1, 0, 0)));
+  vec3 t2 = cross(l, t1);
+  float h0 = 0.0, h1 = 0.0, h2 = 0.0;
+  int heights = smooth_ || type == 11 ? u_one : 3 * u_one;
+  for (int k = 0; k < heights; k++) {
+    float h = heightAt(k == 0 ? l : normalize(l + (k == 1 ? t1 : t2) * eps), type);
+    if (k == 0) h0 = h;
+    else if (k == 1) h1 = h;
+    else h2 = h;
+  }
   if (type == 11) {
     vec3 cell;
     vec2 d = cells((l + offset) * 2.4, cell);
@@ -466,11 +483,6 @@ void main() {
     vec3 lean = vec3(hash(cell + 1.3), hash(cell + 7.7), hash(cell + 4.1)) - 0.5;
     nl = normalize(middle + lean * 0.5);
   } else if (!smooth_) {
-    float eps = clamp(1.2 / max(v_px, 1.0), 0.0012, 0.03);
-    vec3 t1 = normalize(cross(l, abs(l.y) < 0.95 ? vec3(0, 1, 0) : vec3(1, 0, 0)));
-    vec3 t2 = cross(l, t1);
-    float h1 = heightAt(normalize(l + t1 * eps), type);
-    float h2 = heightAt(normalize(l + t2 * eps), type);
     float bump = type == 1 || type == 14 ? 0.06 : type == 3 || type == 12 ? 0.04
                : type == 10 || type == 16 || type == 17 ? 0.11 : 0.08;
     nl = normalize(l - bump * ((h1 - h0) / eps * t1 + (h2 - h0) / eps * t2));
@@ -728,22 +740,53 @@ void main() {
   color = vec4(col * alpha, alpha);
 }`;
 
-function compile(gl, kind, source) {
-  const shader = gl.createShader(kind);
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) || "a planet shader did not compile");
-  return shader;
-}
+// The programs of `sources` (name → its vertex and fragment parts), made by the graphics driver beside
+// the page. One at a time: starting one waits for the one before, and the window with it.
+export class Programs {
+  constructor(gl, sources) {
+    this.gl = gl;
+    this.waiting = Object.entries(sources);
+    this.going = null;
+    this.made = {};
+    // Without it, asking how the first one went waits for it, as WebGL always did.
+    this.beside = gl.getExtension("KHR_parallel_shader_compile");
+  }
 
-function program(gl, vertex, fragment) {
-  const p = gl.createProgram();
-  gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vertex));
-  gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fragment));
-  gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || "a planet shader did not link");
-  const at = (name) => gl.getUniformLocation(p, name);
-  return { p, calm: at("u_calm"), sheet: at("u_sheet"), map0: at("u_map0"), map1: at("u_map1") };
+  // The programs by name once all are made, null before. Throws when one is refused.
+  ready() {
+    const { gl, going } = this;
+    if (going) {
+      if (this.beside && !gl.getProgramParameter(going.p, this.beside.COMPLETION_STATUS_KHR)) return null;
+      this.made[going.name] = this.finish(going);
+      this.going = null;
+    }
+    const next = this.waiting.shift();
+    if (!next) return this.made;
+    const [name, [vertex, fragment]] = next;
+    const p = gl.createProgram();
+    const parts = [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].map(([kind, source]) => {
+      const shader = gl.createShader(kind);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(p, shader);
+      return shader;
+    });
+    gl.linkProgram(p);
+    this.going = { name, p, parts };
+    return null;
+  }
+
+  finish({ name, p, parts }) {
+    const { gl } = this;
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      const said = parts.map((shader) => gl.getShaderInfoLog(shader)).find(Boolean) || gl.getProgramInfoLog(p);
+      throw new Error(`${name}: ${said || "a planet shader was refused"}`);
+    }
+    const at = (uniform) => gl.getUniformLocation(p, uniform);
+    gl.useProgram(p);
+    gl.uniform1i(at("u_one"), 1);
+    return { p, calm: at("u_calm"), sheet: at("u_sheet"), map0: at("u_map0"), map1: at("u_map1") };
+  }
 }
 
 // The floats of one planet: `rect` is the square it is drawn in, in clip space; `turn` its light and
@@ -861,18 +904,21 @@ export class PlanetPainter {
     this.bigSince = null;
     this.pending = null;
     this.image = null;
-    this.shown = document.createElement("canvas");
-    // Kept between frames: atlas.js copies the planets from it after they are lit.
+    // The picture atlas.js copies the planets from: a bitmap, as WebKit takes far longer to draw
+    // hundreds of times from a canvas.
+    this.shown = null;
     const gl = this.canvas.getContext("webgl2", { premultipliedAlpha: true, antialias: false, depth: true, preserveDrawingBuffer: true });
     if (!gl) throw new Error("WebGL2 is not available");
     this.gl = gl;
     this.canvas.addEventListener("webglcontextlost", () => {
       this.ok = false;
     });
-    this.bake = program(gl, SQUARE_VERTEX, BAKE_FRAGMENT);
-    this.light = program(gl, SQUARE_VERTEX, LIGHT_FRAGMENT);
-    this.halo = program(gl, SQUARE_VERTEX, HALO_FRAGMENT);
-    this.ring = program(gl, RING_VERTEX, RING_FRAGMENT);
+    this.programs = new Programs(gl, {
+      ring: [RING_VERTEX, RING_FRAGMENT],
+      halo: [SQUARE_VERTEX, HALO_FRAGMENT],
+      light: [SQUARE_VERTEX, LIGHT_FRAGMENT],
+      bake: [SQUARE_VERTEX, BAKE_FRAGMENT],
+    });
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -893,6 +939,24 @@ export class PlanetPainter {
     gl.bindVertexArray(null);
   }
 
+  // Whether the programs are made; a few images at least go by before.
+  canLight() {
+    if (this.bake) return true;
+    try {
+      const made = this.programs.ready();
+      if (made) Object.assign(this, made);
+    } catch (error) {
+      this.ok = false;
+      console.warn(`atlas: planets stay in 2D: ${error.message ?? error}`);
+    }
+    return Boolean(this.bake);
+  }
+
+  // Whether a planet not lit yet will be in a moment, too soon to show it in 2D meanwhile.
+  soon(now) {
+    return this.ok && (Boolean(this.bake) || now - (this.askedSince ?? now) < UNSEEN_MS);
+  }
+
   sheet(width) {
     let sheet = this.sheets.get(width);
     if (!sheet) {
@@ -907,7 +971,8 @@ export class PlanetPainter {
   // back where each one is: key → `{ canvas, x, y, side, extent }`. A planet whose map is not made
   // yet is left out, the atlas draws it in 2D meanwhile.
   frame(planets, time, now, turnOf) {
-    if (!this.ok) return new Map();
+    this.askedSince ??= now;
+    if (!this.ok || !this.canLight()) return new Map();
     this.collect();
     this.work();
     if (this.pending) return this.drawn;
@@ -949,7 +1014,7 @@ export class PlanetPainter {
     const tall = Math.min(this.canvas.height, packed.height);
     this.paint(shown, cells, tall, this.still ? 0 : time, turnOf);
     shown.forEach(({ planet, map }, index) => {
-      drawn.set(planet.key, { canvas: this.shown, ...cells[index], extent: extentOf(planet.look) });
+      drawn.set(planet.key, { canvas: null, ...cells[index], extent: extentOf(planet.look) });
       placed.set(planet.key, { wanted: wanted[ready.indexOf(shown[index])], map });
     });
     this.askBack(this.canvas.width, tall, drawn, placed);
@@ -968,15 +1033,15 @@ export class PlanetPainter {
     this.readBack += width * tall * 4;
   }
 
-  // Once the GPU is done with the pixels asked: copies them into the 2D canvas atlas.js draws from,
-  // and what was lit takes the place of what was shown.
+  // Once the GPU is done with the pixels asked: makes them the bitmap atlas.js draws from. What was
+  // lit takes the place of what was shown once it is ready.
   collect() {
     const pending = this.pending;
-    if (!pending) return;
+    if (!pending || pending.reading) return;
     const gl = this.gl;
     if (gl.getSyncParameter(pending.sync, gl.SYNC_STATUS) !== gl.SIGNALED) return;
     gl.deleteSync(pending.sync);
-    this.pending = null;
+    pending.reading = true;
     const { width, tall } = pending;
     const length = width * tall * 4;
     if (!this.image || this.image.width !== width || this.image.height !== tall) {
@@ -996,13 +1061,24 @@ export class PlanetPainter {
         data[i - 1] *= k;
       }
     }
-    if (this.shown.width !== width || this.shown.height !== tall) {
-      this.shown.width = width;
-      this.shown.height = tall;
-    }
-    this.shown.getContext("2d").putImageData(this.image, 0, 0);
-    this.drawn = pending.drawn;
-    this.sides = pending.placed;
+    createImageBitmap(this.image).then(
+      (bitmap) => this.show(bitmap, pending),
+      (error) => {
+        this.pending = null;
+        this.ok = false;
+        console.warn(`atlas: planets go back to 2D: ${error.message ?? error}`);
+      },
+    );
+  }
+
+  show(bitmap, { drawn, placed }) {
+    this.pending = null;
+    for (const place of drawn.values()) place.canvas = bitmap;
+    this.drawn = drawn;
+    this.sides = placed;
+    // Its pixels are freed now: several of these come each second.
+    this.shown?.close();
+    this.shown = bitmap;
   }
 
   // Whether what was lit last still does for `planets`: each placed, at about the size it needs, and
