@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use kindric_core::attach::AttachCommand;
+use kindric_core::page_env;
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 /// The pty side kept by the pane; None once the program has ended and the pty is closed.
@@ -99,6 +100,9 @@ impl Pane {
             builder.env(name, value);
         }
         for name in &command.env_remove {
+            builder.env_remove(name);
+        }
+        for name in page_env::page_only() {
             builder.env_remove(name);
         }
         if let Some(directory) = &command.directory {

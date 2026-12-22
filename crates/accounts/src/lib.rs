@@ -30,6 +30,7 @@ pub mod memory;
 pub mod opencode;
 pub mod opencode_project;
 pub mod opencode_sandbox;
+pub mod page_env;
 pub mod paths;
 pub mod project_agents;
 pub mod project_skills;

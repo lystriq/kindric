@@ -4432,6 +4432,14 @@ def chosen_line(driver: Driver) -> str | None:
 SHELL = "#panes .tab-page:not([hidden]) .pane.active .shell .xterm-helper-textarea"
 
 
+def variables_of(name: str) -> list[str]:
+    """The environment of the running process called `name`, as /proc cuts it: 15 characters."""
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        if read_text(f"/proc/{pid}/comm").strip() == name:
+            return read_text(f"/proc/{pid}/environ").split("\0")
+    return []
+
+
 class TerminalOfASession(Journey):
     """The lines under an open session: its terminal takes the pane, a shell in the session's
     folder; it goes on while the session shows, and what it printed is still there. Its end is
@@ -4465,6 +4473,13 @@ class TerminalOfASession(Journey):
         made = os.path.join(PROJECT, "from-shell.txt")
         wait_until("the command run in the folder", lambda: read_text(made) == PROJECT)
         wait_until("the new branch", lambda: texts(driver, ".shell-view .view-branch") == ["other-branch"], timeout=15)
+
+        # On Linux, what the window sets for the process of its page reaches that process, and no
+        # shell it opens.
+        self.run_in_shell("env > shell-env.txt; touch env-written.txt")
+        wait_until("the variables of the shell", lambda: os.path.exists(os.path.join(PROJECT, "env-written.txt")))
+        self.assertNotRegex(read_text(os.path.join(PROJECT, "shell-env.txt")), "(?m)^(MALLOC_|KINDRIC_PAGE_ENV)")
+        self.assertIn("MALLOC_TRIM_THRESHOLD_=131072", variables_of("WebKitWebProces"))
         driver.screenshot(os.path.join(OUT, "TerminalOfASession-shell.png"))
 
         # A program that follows the mouse gets the wheel that goes sideways, and with Shift.

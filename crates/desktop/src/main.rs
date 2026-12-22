@@ -44,7 +44,7 @@ use kindric_core::launcher::{self, Request, resolve_directory};
 use kindric_core::mailbox::Mailbox;
 use kindric_core::accounts::SessionInfo;
 use kindric_core::artifacts::{self, Kind};
-use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, copy_files, images, mailbox, origins, overview, page_edit, pull, refresher, release, self_install, shell, steps, update, worktrees};
+use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, copy_files, images, mailbox, origins, overview, page_edit, page_env, pull, refresher, release, self_install, shell, steps, update, worktrees};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tauri::ipc::Response;
@@ -254,6 +254,7 @@ fn update_restart(app: AppHandle, shared: State<'_, Shared>) -> Result<(), Strin
     // Console: none, a windowed program.
     let mut command = std::process::Command::new(&program);
     command.args(std::env::args_os().skip(1)).env(RESTARTED, "1");
+    page_env::keep_from(&mut command);
     command.spawn().map_err(|error| format!("cannot start {}: {error}", program.display()))?;
     // Kept until the process ends: the new window takes it only once this one is gone.
     std::mem::forget(lock);
@@ -948,6 +949,7 @@ fn link_opener(url: &str) -> std::process::Command {
     {
         // Console: not Windows.
         let mut command = std::process::Command::new("xdg-open");
+        page_env::keep_from(&mut command);
         command.arg(url);
         command
     }
@@ -2069,6 +2071,7 @@ fn system_opener(path: &Path) -> std::process::Command {
     {
         // Console: not Windows.
         let mut command = std::process::Command::new("xdg-open");
+        page_env::keep_from(&mut command);
         command.arg(path);
         command
     }
@@ -2842,6 +2845,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(action) = signal::parse(&args) {
         return signal::run(action);
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: nothing has started a thread yet.
+    unsafe {
+        page_env::set_for_page();
     }
     if std::env::var_os(RESTARTED).is_some() {
         wait_for_the_old_window();
