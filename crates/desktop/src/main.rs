@@ -46,7 +46,7 @@ use kindric_core::launcher::{self, Request, resolve_directory};
 use kindric_core::mailbox::Mailbox;
 use kindric_core::accounts::SessionInfo;
 use kindric_core::artifacts::{self, Kind};
-use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, copy_files, images, mailbox, origins, overview, page_edit, page_env, pull, refresher, release, self_install, shell, steps, update, worktrees};
+use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, copy_files, images, mailbox, origins, overview, page_edit, page_env, refresher, release, self_install, shell, steps, update, worktrees};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tauri::ipc::Response;
@@ -2729,22 +2729,6 @@ fn open_folder_file(directory: PathBuf, name: String) -> Result<(), String> {
     start_opener(command, &name)
 }
 
-/// The pull request of the background session `short_id`, which works in `directory`: `wanted`
-/// (a link of its own) when the user chose one.
-#[tauri::command(async)]
-fn session_pull(shared: State<'_, Shared>, account: String, short_id: String, directory: PathBuf, wanted: Option<String>) -> Result<pull::Answer, String> {
-    let _span = shared.trace.span("session_pull");
-    let paths = accounts::paths().map_err(|error| error.to_string())?;
-    let account_dir = accounts::dir_of(&paths, &account, implicit_default(&account)?);
-    Ok(pull::read(&directory, &pull::noted(&account_dir, &short_id), wanted.as_deref()))
-}
-
-/// Opens a page of GitHub a pull request names in the browser.
-#[tauri::command(async)]
-fn open_page(url: String) -> Result<(), String> {
-    open_link(&url).map_err(|error| error.to_string())
-}
-
 /// How long the window waits, as it closes, for `workspace.json` to be written.
 const LAST_WRITE: Duration = Duration::from_secs(5);
 
@@ -3088,8 +3072,6 @@ fn main() -> ExitCode {
             folder_branch,
             folder_file,
             open_folder_file,
-            session_pull,
-            open_page,
             update_changes,
             update_install,
             update_restart

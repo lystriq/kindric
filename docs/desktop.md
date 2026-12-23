@@ -103,7 +103,7 @@ Clicking a chip opens the session in the active pane of its project's tab, movin
 
 ### The views of a session
 
-Under the chip of a session a pane shows, the column has a line for the **session** itself, one for its **terminal**, one for its **files**, with how many it changed, one for its **artifacts**, with how many it kept for you, or how many are new, and one for its **pull request**, with its number and how its checks go. The one you choose takes the pane; the session keeps running under it. `Ctrl+T` goes to the terminal of the session of the active pane and back, `Ctrl+Alt+F` to its files and back, `Ctrl+Shift+A` to its artifacts and back, `Ctrl+Shift+R` to its pull request and back.
+Under the chip of a session a pane shows, the column has a line for the **session** itself, one for its **terminal**, one for its **files**, with how many it changed, and one for its **artifacts**, with how many it kept for you, or how many are new. The one you choose takes the pane; the session keeps running under it. `Ctrl+T` goes to the terminal of the session of the active pane and back, `Ctrl+Alt+F` to its files and back, `Ctrl+Shift+A` to its artifacts and back.
 
 Each session keeps its own: going to another session shows what you left open there, and coming back finds the file you were reading. A click on the chip of the session already in the active pane shows the session itself; so does opening it from the control center, or while it asks you something.
 
@@ -114,8 +114,6 @@ Each session keeps its own: going to another session shows what you left open th
 In the list, `↑` `↓` choose a file, `→` `←` open and close a folder of the tree, `Enter` goes to the text, `/` to **find a file**, `n` `p` to the next change and the one before.
 
 **artifacts** lists the files this session kept for you, and no other's, with the bar, the keys and the viewer of [the window of the project](#artifacts). The groups are those of the project: the bar shows the ones that hold a file of this session, and those you made there. A file the session keeps meanwhile shows by itself. **add** adds files for this session, **whole project** opens the window with the files of every session. After `/clear` a session starts again without the files it kept before: they are in the window of the project.
-
-**pull request** shows the pull request of the branch the session works on: its description, its checks, the review comments still to answer, its reviews and its commits. When the session went back to another branch, it is the one Claude Code noted for the session; with several, a list in the bar chooses. kindric reads it with [`gh`](https://cli.github.com), GitHub's own program, and your account there: without it, or before `gh auth login`, the view says what to run. It is read again when the session does something, every half minute while its checks run or while you look at it, and every two minutes otherwise; only for the sessions the window shows, and never once it is merged or closed. Nothing is written on GitHub: **open on GitHub** (`o`) opens it in the browser, a check its log, a comment its thread. `r` reads it again at once.
 
 ## Panes
 
@@ -320,7 +318,6 @@ An agent opened shows on the left: its name, where it goes, its model (**same as
 | `Ctrl+Shift+G` | Files it changed |
 | `Ctrl+T` | Show or hide its terminal |
 | `Ctrl+Alt+F` | Show or hide its files |
-| `Ctrl+Shift+R` | Show or hide its pull request |
 | `Ctrl+Shift+Y` | You are away: it keeps working until then |
 | **Panes** | |
 | `Ctrl+Shift+D` | Split the pane |

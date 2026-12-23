@@ -60,7 +60,7 @@ test("a part scrolled goes back to its place, one that is gone is forgotten", ()
 
 test("Escape alone in a view brings the session back, unless the view used it or keeps it", () => {
   const escape = { key: "Escape", ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, defaultPrevented: false };
-  for (const name of ["terminal", "files", "artifacts", "pull"]) assert.equal(backFromView(escape, name, false), true, name);
+  for (const name of ["terminal", "files", "artifacts"]) assert.equal(backFromView(escape, name, false), true, name);
   assert.equal(backFromView(escape, "session", false), false, "the session has Escape for Claude Code");
   assert.equal(backFromView({ ...escape, defaultPrevented: true }, "files", false), false, "the search of the files emptied first");
   assert.equal(backFromView(escape, "terminal", true), false, "vim keeps it");
