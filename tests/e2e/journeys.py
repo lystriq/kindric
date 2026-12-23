@@ -4572,6 +4572,7 @@ class TerminalOfASession(Journey):
         page = variables_of("WebKitWebProces")
         self.assertIn("MALLOC_TRIM_THRESHOLD_=131072", page)
         self.assertIn("JSC_numberOfGCMarkers=2", page)
+        self.assertIn("JSC_heapGrowthMaxIncrease=0", page)
         driver.screenshot(os.path.join(OUT, "TerminalOfASession-shell.png"))
 
         # A program that follows the mouse gets the wheel that goes sideways, and with Shift.
