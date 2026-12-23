@@ -42,7 +42,6 @@ pub mod package_install;
 pub mod page_edit;
 pub mod permission;
 pub mod progress;
-pub mod pull;
 pub mod refresher;
 pub mod rules;
 pub mod registry;
