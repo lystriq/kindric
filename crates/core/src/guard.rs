@@ -1,7 +1,7 @@
 //! `kindric guard-hook`: refuses, before it runs, what a rule of the user forbids and a program can
 //! tell: changing the environment (packages, tools, virtual environments), writing over or removing
 //! a decision of the memory that already exists, git commands that write, a model server started outside its
-//! systemd unit. Claude Code runs it before each shell command and each file written; its refusal
+//! systemd unit, a session started in the background without kindric's hooks. Claude Code runs it before each shell command and each file written; its refusal
 //! goes back to the session, which goes on with the rest. These checks are off until the user turns
 //! them on (see `is_on`). The rules the user asked for, in `regles-hooks.toml` (rules.rs), apply
 //! whenever their file is there: a command or a file they forbid is refused the same way, and
@@ -18,6 +18,7 @@ use kindric_accounts::memory::Memory;
 use serde_json::Value;
 
 use crate::away::{self, SHELL_DEPTH, git_subcommand, program, shell_script, simple_commands};
+use crate::permission::config_dir;
 use crate::rules::{self, On, Rule};
 use crate::turn_question::code_blocks;
 
@@ -32,6 +33,8 @@ pub struct Guard {
     pub memory: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub away: bool,
+    /// The account the session runs with, named in the command given in place of `claude --bg`.
+    pub account: Option<String>,
     pub node: bool,
     /// Whether kindric's own checks run (`is_on`); the user's rules run either way.
     pub builtin: bool,
@@ -164,6 +167,9 @@ impl Guard {
                      Do not run it: give the user the exact command, they run it themselves."
                 ));
             }
+            if starts_background_claude(name, args) {
+                return Some(self.background_refusal());
+            }
             if name == "git"
                 && !self.away
                 && let Some(sub) = git_writes(args)
@@ -187,6 +193,21 @@ impl Guard {
             }
         }
         None
+    }
+
+    /// Why `claude --bg` is refused, with the command that gives the session kindric's hooks. The
+    /// hook of absence refuses `kindric-accounts`: no command is proposed then.
+    fn background_refusal(&self) -> String {
+        let account = self.account.as_deref().unwrap_or("<account>");
+        let instead = if self.away {
+            "The user is away: write down the session you would have started, then do that work here or go on with the rest.".to_string()
+        } else {
+            format!("Run `kindric-accounts run {account} --bg` with the same arguments instead.")
+        };
+        format!(
+            "Refused by kindric's guard: a session started with `claude --bg` gets none of kindric's hooks: while the user is away, \
+             its permission requests block it and nothing refuses its pushes or deletions. {instead}"
+        )
     }
 
     /// The folder `cd` with `args` leads to: the home without one, unknown for `cd -`.
@@ -401,6 +422,16 @@ fn model_server(name: &str, args: &[String]) -> Option<&'static str> {
     }
 }
 
+/// Whether a command starts a background session with Claude Code itself, not through
+/// `kindric-accounts run`, whatever configuration folder it sets.
+fn starts_background_claude(name: &str, args: &[String]) -> bool {
+    match name {
+        "CLAUDE_CONFIG_DIR" => program(args).is_some_and(|(name, args)| starts_background_claude(name, args)),
+        "claude" => args.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--bg" || arg == "--background"),
+        _ => false,
+    }
+}
+
 /// git's subcommand when it writes: everything but what reads (decision 715).
 fn git_writes(args: &[String]) -> Option<String> {
     let (sub, rest) = git_subcommand(args)?;
@@ -524,6 +555,12 @@ fn is_away(input: &str) -> bool {
     away::default_root().ok().and_then(|root| away::until(&root, &session)).is_some_and(|until| until > away::now())
 }
 
+/// The account whose folder is `config_dir`; none for a folder kindric-accounts does not keep.
+fn account_in(paths: &Paths, config_dir: &Path) -> Option<String> {
+    let name = config_dir.file_name()?.to_str()?;
+    (paths.account_dir(name) == config_dir).then(|| name.to_string())
+}
+
 /// Whether the guard refuses anything: the user turned it on with the file `guard` of
 /// kindric-accounts' configuration folder, or it runs for a workflow's agent node, whose git
 /// belongs to the workflow.
@@ -553,7 +590,8 @@ pub fn run_hook(node: bool) {
     if !builtin && found.is_empty() && files.is_empty() {
         return;
     }
-    let guard = Guard { memory, home, away: is_away(&input), node, builtin, rules: found, rule_file: files.first().cloned(), rule_problems: problems };
+    let account = paths.as_ref().and_then(|paths| account_in(paths, &config_dir()?));
+    let guard = Guard { memory, home, away: is_away(&input), account, node, builtin, rules: found, rule_file: files.first().cloned(), rule_problems: problems };
     if let Some(answer) = hook_answer(&guard, &input) {
         println!("{answer}");
     }
@@ -572,7 +610,7 @@ mod tests {
     }
 
     fn guard(away: bool) -> Guard {
-        Guard { memory: None, home: None, away, node: false, builtin: true, rules: Vec::new(), rule_file: None, rule_problems: Vec::new() }
+        Guard { memory: None, home: None, away, account: None, node: false, builtin: true, rules: Vec::new(), rule_file: None, rule_problems: Vec::new() }
     }
 
     fn bash(command: &str) -> Value {
@@ -849,6 +887,40 @@ ignores = ["git switch -c x && git push && git switch main"]
             assert!(!refused(&node, command), "{command} is the sandbox's business in a node");
         }
         assert!(refused(&node, "ollama serve"), "a model server stays with its unit");
+    }
+
+    #[test]
+    fn a_background_session_starts_only_through_kindric_accounts() {
+        let there = Guard { account: Some("work".into()), ..guard(false) };
+        for command in [
+            "claude --bg -n x \"do it\"",
+            "cd ~/app && claude -n x --background 'do it' 2>&1; sleep 5",
+            "/usr/bin/claude --bg x",
+            "CLAUDE_CONFIG_DIR=/a/work claude --bg x",
+            "bash -c 'claude --bg x'",
+        ] {
+            let refusal = there.refusal(&bash(command)).unwrap_or_else(|| panic!("{command} must be refused"));
+            assert!(refusal.contains("`kindric-accounts run work --bg`"), "{refusal}");
+        }
+        for command in [
+            "kindric-accounts run work --bg x",
+            "claude agents --json",
+            "claude stop 8f23741b",
+            "claude -p 'what does --bg do'",
+            "claude -p -- --bg",
+            "echo claude --bg",
+        ] {
+            assert!(!refused(&there, command), "{command} must pass");
+        }
+        let away = Guard { away: true, ..there }.refusal(&bash("claude --bg x")).unwrap();
+        assert!(!away.contains("kindric-accounts"), "the hook of absence refuses it: {away}");
+    }
+
+    #[test]
+    fn the_account_is_the_one_whose_folder_the_session_runs_with() {
+        let paths = Paths::from_roots(PathBuf::from("/c"), PathBuf::from("/d"), PathBuf::from("/h/.claude"));
+        assert_eq!(account_in(&paths, &paths.account_dir("work")), Some("work".to_string()));
+        assert_eq!(account_in(&paths, Path::new("/h/.claude")), None);
     }
 
     #[test]

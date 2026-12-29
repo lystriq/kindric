@@ -153,6 +153,7 @@ def set_state(session_id, status, state, detail, waiting_for=None):
         "state": state, "detail": detail, "tempo": tempo,
         "name": session.get("name", ""), "sessionId": session["sessionId"], "cliVersion": VERSION,
         "cwd": session["cwd"], "createdAt": iso(session["startedAt"]), "updatedAt": iso(now_ms()),
+        "respawnFlags": session.get("args", []),
     })
 
 
@@ -244,6 +245,7 @@ def job_progress(session_id, detail):
         "state": "working", "detail": detail, "tempo": "active",
         "name": session.get("name", ""), "sessionId": session["sessionId"], "cliVersion": VERSION,
         "cwd": session["cwd"], "createdAt": iso(session["startedAt"]), "updatedAt": iso(now_ms()),
+        "respawnFlags": session.get("args", []),
     })
 
 

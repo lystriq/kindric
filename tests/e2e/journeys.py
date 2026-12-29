@@ -5067,6 +5067,30 @@ class AwayBackAndDone(Journey):
         wait_until("no longer away in the head", lambda: self.head_away() == "" or None, timeout=30)
 
 
+class AwayWithoutTheHook(Journey):
+    """A session another one started with `claude --bg`, without kindric's hooks: the away form says
+    so, with the command that continues it in a copy, and the session is not marked away."""
+
+    @classmethod
+    def before_app(cls) -> None:
+        subprocess.run(["claude", "--bg", "-n", "bare", "a task work:0"], cwd=PROJECT, check=True, capture_output=True, timeout=30,
+                       env={**os.environ, "CLAUDE_CONFIG_DIR": ACCOUNT_DIR})
+
+    def test_away_refused(self) -> None:
+        driver = self.driver
+        wait_until("the turn over", lambda: fake_detail("bare") == "waiting for you", timeout=30)
+        open_from_bar(driver, "bare")
+        session = session_id_of("bare")
+        driver.press(CONTROL, SHIFT, "y")
+        wait_until("the away form", lambda: dialog_open(driver, "away"))
+        driver.click(driver.find("#away-form button[type=submit]"))
+        said = wait_until("why it is refused", lambda: driver.text(driver.find("#away-message")) or None)
+        self.assertIn(f"kindric-accounts run {ACCOUNT} --bg --resume {session}", said)
+        driver.screenshot(os.path.join(OUT, "away-without-hook.png"))
+        self.assertTrue(dialog_open(driver, "away"), "the form closed on a refusal")
+        self.assertEqual(away_hook("Stop", session), "", "marked away all the same")
+
+
 class MessagesFromTheChipBadge(Journey):
     """A click on the unread count of a chip shows that session's messages, without opening the
     session in a pane, and reads nothing: the count stays."""

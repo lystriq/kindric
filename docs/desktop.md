@@ -147,6 +147,7 @@ In the list, `↑` `↓` choose a file, `→` `←` open and close a folder of t
 
 - The pane head shows "away until 14:30".
 - `0` means you are back: the session may stop again.
+- A session started without kindric, with `claude --bg` for example, does not have the hook: the form says so instead of marking you away, with the command that continues its conversation in a copy that has it.
 - A session that has finished its task says so with `kindric away done <session id>` and stops.
 - A session that cannot go on without you first has an agent review its work. Then it runs `kindric away blocked <session id> "<what it needs>"`, which puts what it needs in the control center, and stops. Once you answer, it works again, and it is kept working until you are back.
 - A session told to keep working that then runs nothing stops too, its last words in the control center. It is relaunched once at most for nothing.
