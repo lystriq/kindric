@@ -357,6 +357,38 @@ pub fn until(root: &Path, session: &str) -> Option<i64> {
     fs::read_to_string(file(root, session).ok()?).ok()?.trim().parse().ok()
 }
 
+/// Whether the background session `short_id` of the account in `account_dir` was started without
+/// `kindric away-hook`: nothing would then answer its permission requests nor refuse its pushes.
+/// Read in the options Claude Code starts it again with, `respawnFlags` of
+/// `jobs/<short id>/state.json`, a file it does not document: what cannot be read is not held
+/// against the session.
+pub fn lacks_hook(account_dir: &Path, short_id: &str) -> bool {
+    let state = fs::read(account_dir.join("jobs").join(short_id).join("state.json")).ok();
+    let Some(state) = state.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else {
+        return false;
+    };
+    let Some(flags) = state.get("respawnFlags").and_then(Value::as_array) else {
+        return false;
+    };
+    let flags: Vec<&str> = flags.iter().filter_map(Value::as_str).collect();
+    let after = flags.windows(2).filter(|pair| pair[0] == "--settings").map(|pair| pair[1]);
+    let joined = flags.iter().filter_map(|flag| flag.strip_prefix("--settings="));
+    // Settings given in place of a file are JSON.
+    let has_hook = |settings: &str| {
+        let text = if settings.trim_start().starts_with('{') { Ok(settings.to_string()) } else { fs::read_to_string(settings) };
+        text.map_or(true, |text| text.contains("away-hook"))
+    };
+    !after.chain(joined).any(has_hook)
+}
+
+/// What the user reads instead of an absence that would not hold, for a session `lacks_hook`.
+pub fn no_hook_message(account: &str, session: &str) -> String {
+    format!(
+        "not away: this session was started without kindric (with `claude --bg`), so its permission requests would block it and nothing would refuse a push. \
+         Stop it, then continue in a copy that has the hooks, from its folder: kindric-accounts run {account} --bg --resume {session} \"continue\""
+    )
+}
+
 /// What the session is told when it tries to stop while the user is away.
 fn instruction(session: &str, minutes: i64) -> String {
     format!(
@@ -1047,6 +1079,31 @@ mod tests {
 
     fn stop(session: &str) -> String {
         format!(r#"{{"session_id":"{session}","hook_event_name":"Stop","stop_hook_active":false}}"#)
+    }
+
+    #[test]
+    fn a_session_started_without_kindric_lacks_the_hook() {
+        let account = temp_root("lacks");
+        let job = account.join("jobs").join("8f23741b");
+        fs::create_dir_all(&job).unwrap();
+        let (with, without) = (account.join("with.json"), account.join("without.json"));
+        fs::write(&with, r#"{"hooks":{"PermissionRequest":[{"hooks":[{"command":"\"/bin/kindric\" away-hook"}]}]}}"#).unwrap();
+        fs::write(&without, r#"{"model":"opus"}"#).unwrap();
+        let (with, without) = (with.to_str().unwrap(), without.to_str().unwrap());
+        let lacks = |state: Value| {
+            fs::write(job.join("state.json"), state.to_string()).unwrap();
+            lacks_hook(&account, "8f23741b")
+        };
+        assert!(lacks(serde_json::json!({ "respawnFlags": ["-n", "x", "--model", "opus"] })), "claude --bg alone");
+        assert!(lacks(serde_json::json!({ "respawnFlags": ["--settings", without] })), "settings of its own");
+        assert!(!lacks(serde_json::json!({ "respawnFlags": ["--settings", with, "-n", "x"] })));
+        assert!(!lacks(serde_json::json!({ "respawnFlags": [format!("--settings={with}")] })));
+        assert!(!lacks(serde_json::json!({ "respawnFlags": ["--settings", "/gone.json"] })), "unknown: not held against it");
+        assert!(!lacks(serde_json::json!({ "state": "working" })), "an older Claude Code");
+        assert!(!lacks_hook(&account, "no-job"));
+        let message = no_hook_message("work", "aaaa-1111");
+        assert!(message.contains("kindric-accounts run work --bg --resume aaaa-1111"), "{message}");
+        fs::remove_dir_all(account).unwrap();
     }
 
     #[test]

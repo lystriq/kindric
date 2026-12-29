@@ -2210,6 +2210,17 @@ fn mark_away(view: &mut view::ListView) {
     view::mark_away(view, |session| root.as_deref().and_then(|root| away::until(root, session)));
 }
 
+/// Why the user cannot be away from `session_id`: it was started without kindric's hooks.
+fn away_refusal(shared: &Shared, session_id: &str) -> Option<String> {
+    let (account, short_id) = {
+        let view = shared.view.lock().unwrap_or_else(PoisonError::into_inner);
+        let row = view.sessions.iter().find(|row| row.session_id == session_id)?;
+        (row.account.clone(), row.short_id.clone()?)
+    };
+    let dir = accounts::dir_of(&accounts::paths().ok()?, &account, implicit_default(&account).ok()?);
+    away::lacks_hook(&dir, &short_id).then(|| away::no_hook_message(&account, session_id))
+}
+
 /// Which sessions of `view` wait for an answer, with the requests they left in the overview; a
 /// folder that cannot be found leaves only the questions of Claude Code. A `kindric ask` the user
 /// answered by typing into its session goes first (decision 363), and so does a question taken
@@ -2250,13 +2261,17 @@ struct Away {
 }
 
 /// The user is away from `session_id` for `minutes`, or back with none: the session keeps working
-/// until then (see `away`). The end shows at once in the list.
+/// until then (see `away`). The end shows at once in the list. Refused for a session started
+/// without kindric's hooks, which the absence would not reach.
 #[tauri::command]
 fn set_away(app: AppHandle, shared: State<'_, Shared>, session_id: String, minutes: Option<u32>) -> Result<Away, String> {
     let _span = shared.trace.span("set_away");
     let root = away::default_root().map_err(|error| format!("cannot find kindric's data: {error}"))?;
     let until = match minutes.filter(|minutes| *minutes > 0) {
         Some(minutes) => {
+            if let Some(message) = away_refusal(&shared, &session_id) {
+                return Err(message);
+            }
             let until = away::now() + i64::from(minutes) * 60;
             away::set(&root, &session_id, until).map_err(|error| format!("cannot write {}: {error}", root.display()))?;
             Some(until)

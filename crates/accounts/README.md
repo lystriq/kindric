@@ -374,6 +374,7 @@ kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreTool
 - writing over a decision that exists, `projets/<zone>/decisions/<file>` in the memory: with a tool, or with `>`, `tee`, `sed -i`, `mv` or `cp`. A new decision passes, and so does `>>`. Nor may one be taken away: `rm`, `rmdir`, `unlink`, `shred` or `mv` on it, on a pattern in its folder, or on a folder that holds decisions.
 - git that writes. What reads passes: status, log, diff, show, fetch, `branch` and `tag` that list, `stash list`, `worktree list`, `remote -v`, `config --get`, and a few more. While you are away from a session, git is left to the hook of absence.
 - `ollama serve`, `llama-server` and `qwen4-server` started by hand: they start through their systemd unit.
+- `claude --bg`: a session started that way has none of kindric's hooks. The session is given `kindric-accounts run <account> --bg` instead.
 
 - It reads commands through `sudo`, `env`, `timeout`, `sh -c` and `eval`, as the hook of absence does. It is not a shell: a command built at run time is not seen. The text of a here-document is data, not commands, unless its line names a shell (`bash <<EOF`) or the shell expands a `$(…)` in it.
 - An isolated account does not get it: the rules are yours, not those of a closed group.

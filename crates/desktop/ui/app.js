@@ -1042,7 +1042,7 @@ function openAwayForm() {
   form.elements.minutes.value = away ? "0" : "60";
   document.getElementById("away-note").textContent = away
     ? `away until ${clockOf(session.away_until)} · 0: back now, or new minutes from now`
-    : "it keeps working until then without waiting for you, told so by a message in your name; only sessions started since kindric was installed have it";
+    : "it keeps working until then without waiting for you, told so by a message in your name";
   document.getElementById("away-message").textContent = "";
   document.getElementById("away").showModal();
   form.elements.minutes.select();
